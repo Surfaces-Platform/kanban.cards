@@ -97,18 +97,32 @@ Invoke `$kanban-cards` from a bound repository to create cards, read current sta
 
 Rotate a key by creating its replacement, updating the client, checking access, and revoking the old key. A revoked or expired key stops working immediately.
 
-## Card handoffs and filters
+## Card documents, handoffs and filters
 
-Cards have four optional fields for coordinating work:
+Open a Card to edit its rendered title, paragraphs, headings and lists. **Save** commits the document. Open **Card actions → Edit Markdown source** to work with the same draft as plain Markdown.
 
-| Field | API value | Browser label |
-| --- | --- | --- |
-| `nextActor` | `human`, `agent`, or `null` | You, Agent, or Unassigned |
-| `nextAction` | Plain text; empty by default | Next action |
-| `priority` | `High`, `Medium`, `Low`, or `null` | Priority |
-| `blockedReason` | Plain text; empty by default | Blocker |
+The optional YAML header holds descriptive work metadata.
 
-Set the fields when creating a Card or edit them in Card detail. Existing Cards start unassigned, with no priority, next action, or blocker. A nonempty blocker means the Card is blocked. Column still describes progress; next actor describes who should act next. These fields do not run agents or grant permission to take an action.
+```markdown
+---
+team: release
+next_actor: human
+next_action: Check the links
+priority: High
+---
+# Prepare the release notes
+
+Explain what changed for customers.
+```
+
+The card menu provides Block, Unblock, Archive, and recovery actions. The button showing the current Column moves the Card. A handoff contract can require a next action and an acceptance-check list before entering the Project's configured Review column. A rejected move retains the current Column. After saving the correction, choose the destination again. Open **Workspace → Team boards** and choose the value you used for `team`. Each matching Card appears under its home Project, in its current Column. Its link opens the same document as the Project board.
+
+From a bound project, agents can export and edit the same document. The export prints the card version used for the read. Supply that version when submitting the edited file.
+
+```bash
+node .agents/skills/kanban-cards/scripts/kanban-cards-client.mjs export-card --card <card-id> --out card.md
+node .agents/skills/kanban-cards/scripts/kanban-cards-client.mjs update-card --card <card-id> --version <observed-version> --document-file card.md
+```
 
 The board combines Next actor, Priority, and Blocked filters. For example, choose Agent, High, and Unblocked to find work an agent can pick up next. Counts show matching Cards out of all active Cards. Clear filters restores the full board. Filtering keeps an open Card available while you edit, even if your changes remove it from the matching results.
 

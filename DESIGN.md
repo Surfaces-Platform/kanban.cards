@@ -150,7 +150,7 @@ The design may use horizontal lanes, a responsive grid, or another tested constr
 
 Card detail must support title, body, Column, next actor, next action, priority, blocker, Comments, Activity context, and archive behavior without losing Project context.
 
-Next actor is You, Agent, or Unassigned. Priority is High, Medium, Low, or unset. Next action and blocker are plain text. All four fields are optional. A nonempty blocker marks the Card as blocked. These fields describe the work; they do not change authority or execute actions. Columns remain the sole progress model.
+Next actor is You, Agent, or Unassigned. Priority is High, Medium, Low, or unset. Next action and blocker are plain text. All four fields are optional. Block and Unblock set the operational state independently of explanatory text in Markdown. These fields describe the work; they do not change authority or execute actions. Columns remain the sole progress model.
 
 Card tiles show compact actor, priority, blocked, and next-action context when present. The Project offers combined next-actor, priority, and blocked filters, matching counts, and one clear-filters action. A filtered Column with no matches must be distinguishable from an empty Column. Filtering must preserve a selected Card and any unsaved draft, including when an edit causes the Card to stop matching.
 
@@ -235,7 +235,7 @@ Errors should say what happened, whether the user's work was retained, and what 
 The design should not introduce:
 
 - a separate Board level
-- teams, memberships, roles, or per-Project access controls
+- shared team memberships, roles, or per-Project access controls
 - modeled agents, delegated sessions, or capability management
 - reviewers, approvals, gates, delivery states, templates, or flow generation
 - decorative identity systems for actor labels
@@ -268,7 +268,7 @@ The alternative **Focus Workspace** remains comparison evidence, not a second pr
 - Column placement communicates Card state; do not repeat state decoration without a separate need.
 - The board-local Add Column action preserves every existing Column id, order, and Card placement, then makes the new final Column visible on desktop and narrow screens.
 - New Project and New Card actions remain near their resource context and stay reachable in empty, populated, desktop, and narrow-screen states.
-- An existing Card has one canonical browser movement path: a visible `Move…` command in the selected-Card toolbar. It opens a named `Move Card` disclosure that states the current Column and presents every other Column as an explicit `Move to <Column>` action.
+- The toolbar button names the current Column. Opening it lists destinations from the home Project, including from a team board. A failed contract check leaves placement and unsaved text intact.
 - The Move disclosure uses ordinary buttons, not menu semantics. It remains the same command on desktop and narrow screens and is the keyboard, touch, and assistive-technology path. This slice does not add drag-and-drop, a board-Card overflow action, or a persistent selected-Card Column field.
 - New Card creation shows a labeled `Create in` choice before the Create action. Desktop defaults to the first ordered Column; narrow and Column-local entry default to the visible or launch Column. The choice is creation context, not an editable state field on an existing Card.
 - Movement waits for pending Card field saves, locks conflicting mutations, changes only the destination against the latest Card version, and keeps the Card open. The board, Card Activity, narrow-screen Column, close label, and completion receipt then agree on the destination.
@@ -277,14 +277,14 @@ The alternative **Focus Workspace** remains comparison evidence, not a second pr
 
 ### Card detail, Comments, and Activity
 
-- Card detail is absent until a Card is selected. It opens from the right as a full-height, wide, nonmodal surface with an X close control; no empty inspector, context eyebrow, detail heading, or inspector Refresh is rendered.
-- Title and Description are surface-integrated controls. Description is the dominant object and stores its Markdown source unchanged apart from browser newline normalization in the existing Card `body` field. Existing Cards retain edits locally and write text only through explicit Save, with Revert available. Column placement uses the separate Move command; new Card creation retains an explicit Create action.
-- Next actor, Priority, Next action, and Blocker participate in the same explicit Save. The optional fields follow Description and share its draft retention, conflict review, retry, and discard behavior.
-- Description has one local Write/Preview switch inside the Card tab. Write is the default and keeps the native textarea authoritative; Preview renders the current draft without becoming a save action. Switching views preserves the draft, lifecycle, and editing focus. Activity remains the only other top-level Card view.
-- The first Markdown slice supports paragraphs, scoped headings, emphasis, ordered and unordered lists, blockquotes, links, inline code, fenced code, and horizontal rules. Raw HTML is shown as text. Images, tables, embeds, interactive task controls, and syntax highlighting do not render. Preview links accept only absolute `http:`, `https:`, and `mailto:` destinations, open separately from the work surface, and identify that behavior accessibly.
-- Preview is semantic, passive, and derived at display time; rendered HTML is never stored. The same safe representation supplies plain-text board summaries so Markdown punctuation does not become summary chrome. An empty or failed preview never loses or rewrites the source.
+- Card detail is absent until a Card is selected. It opens from the right as a full-height, wide, nonmodal surface with a return-to-board control; no empty inspector, context eyebrow, detail heading, or inspector Refresh is rendered.
+- The title and body form one editable document. Save or Create commits its Markdown source. Revert discards local changes. The current Column in the toolbar opens the Move command.
+- The optional team, next actor, next action, priority and blocker explanation live in Markdown frontmatter. The rendered document shows its title and body. Block and Unblock set workflow state from the card menu.
+- Edit Markdown source opens the same draft from the card menu. Returning to the rendered document preserves source and does not submit a write.
+- The first Markdown slice supports paragraphs, scoped headings, emphasis, ordered and unordered lists, blockquotes, links, inline code, fenced code, and horizontal rules. Raw HTML is shown as text. Images, tables, embeds, interactive task controls, and syntax highlighting do not render. Rendered links accept only absolute `http:`, `https:`, and `mailto:` destinations, open separately from the work surface, and identify that behavior accessibly.
+- The editor renders Markdown with a local schema and preserves untouched source blocks. Board summaries use plain text. Raw source remains available from the card menu.
 - Comments are primary Card context and follow the editor without a count, conversation eyebrow, empty-state sentence, or caller-attribution disclaimer.
-- Activity is Card-specific and appears as a top-level inspector tab. It shows the change and time without channel or caller-label explanation.
+- Activity is a Card-specific menu view. It shows each recorded change and its actor and time.
 - Drafts persist by owner, exact origin, Workspace, Project, and resource until Save is confirmed or the user explicitly reverts them. Close retains drafts. Field reconciliation adopts nonoverlapping changes and asks for a choice when both versions change the same field; Archive cannot bypass that recovery. Storage failures expose Retry and Copy recovery controls.
 - Archive remains non-destructive. The Card leaves the active board, and the named receipt and Undo remain available across Project navigation until recovery.
 

@@ -1,4 +1,5 @@
 /// <reference lib="dom" />
+import { cardAction } from "./support/document-editor";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import { objectPath } from "../../src/object-urls";
@@ -93,7 +94,7 @@ test("Workspace, Project, Card and Comment copy controls put usable stable URLs 
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(harness.baseUrl + objectPath({ projectId: seed.projectId }));
   await page.getByRole("button", { name: "Actions", exact: true }).click();
   await openCard(page, seed.cards.desktopDraft.title);
-  await page.getByRole("button", { name: "Copy Card link", exact: true }).click();
+  await cardAction(page, "Copy Card link");
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(harness.baseUrl + cardPath());
   await page.locator(`[id="${commentId}"]`).getByRole("button", { name: "Copy Comment link", exact: true }).click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(harness.baseUrl + commentPath());

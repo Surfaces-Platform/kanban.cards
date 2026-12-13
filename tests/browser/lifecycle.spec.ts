@@ -1,5 +1,6 @@
 /// <reference lib="dom" />
 
+import { cardAction, showDocument } from "./support/document-editor";
 import { expect, test, type Page, type Request, type Route } from "@playwright/test";
 
 import {
@@ -139,7 +140,6 @@ test("empty workspace and Project expose validated, duplicate-locked creation", 
     await expect(inspector.getByLabel("Create in")).toHaveValue("next");
     await inspector.getByRole("button", { name: "Create Card", exact: true }).click();
     await expect(page.locator("body")).toHaveAttribute("data-state", "validation-error");
-    await expect(page.getByText("Card needs attention", { exact: true })).toBeVisible();
     await expect(inspector.getByLabel("Title", { exact: true })).toBeFocused();
     await expect(inspector.getByLabel("Title", { exact: true })).toHaveAttribute("aria-invalid", "true");
     await expect(page.getByText("Enter a Card title before saving.", { exact: true })).toBeVisible();
@@ -156,6 +156,7 @@ test("empty workspace and Project expose validated, duplicate-locked creation", 
       await cardGate.reached;
       await expect(page.locator("body")).toHaveAttribute("data-state", "saving");
       await expect(inspector.getByRole("button", { name: "Creating…", exact: true })).toBeDisabled();
+      await expect(inspector.locator("details.document-menu")).toHaveAttribute("inert", "");
       expect(await inspector.locator('form[data-form="card"] input, form[data-form="card"] select, form[data-form="card"] textarea, form[data-form="card"] button').evaluateAll((controls) =>
         controls.every((control) => (control as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | HTMLButtonElement).disabled)
       )).toBe(true);
@@ -432,7 +433,7 @@ test("Add Column reads full latest Project while retaining an unrelated local Ca
     await expect(page.getByText("Column added", { exact: true })).toBeVisible();
     const stored = await readSeededProject(harness, seed.projectId);
     expect(stored.columns.at(-1)?.name).toBe("After synchronized work"); expect(stored.cards.find(card => card.id === seed.cards.privacy.id)?.body).toBe(seed.cards.privacy.body);
-    await openCard(page, seed.cards.privacy.title); await expect(page.getByLabel("Description", { exact: true })).toHaveValue("Local Card draft while adding a Column");
+    await openCard(page, seed.cards.privacy.title); await expect(page.getByLabel("Description", { exact: true })).toHaveText("Local Card draft while adding a Column");
   } finally { await harness.stop(); }
 });
 
@@ -441,10 +442,10 @@ test("Add Column cancellation returns to Activity without submitting the local C
   try {
     const seed = await seedBrowserWorkspace(harness); await authenticate(page, harness); await openCard(page, seed.cards.privacy.title);
     await page.getByLabel("Description", { exact: true }).fill("Retained Card source across Column cancellation");
-    await page.getByRole("tab", { name: "Activity", exact: true }).click();
+    await cardAction(page, "Activity");
     await addColumnTrigger(page).click(); await page.getByRole("button", { name: "Cancel", exact: true }).click();
-    await expect(page.locator("#activity-panel")).toBeVisible(); await page.getByRole("tab", { name: "Card", exact: true }).click();
-    await expect(page.getByLabel("Description", { exact: true })).toHaveValue("Retained Card source across Column cancellation");
+    await expect(page.locator("#activity-panel")).toBeVisible(); await showDocument(page);
+    await expect(page.getByLabel("Description", { exact: true })).toHaveText("Retained Card source across Column cancellation");
     expect((await readSeededProject(harness, seed.projectId)).cards.find(card => card.id === seed.cards.privacy.id)?.body).toBe(seed.cards.privacy.body);
   } finally { await harness.stop(); }
 });
@@ -594,7 +595,7 @@ test("Refresh failure retains selected Card context and unlocks the workspace", 
       await refreshGate.reached;
       await expect(page.locator("body")).toHaveAttribute("data-state", "refreshing");
       await expect(inspector.getByLabel("Title", { exact: true })).toHaveValue(seed.cards.privacy.title);
-      await expect(inspector.getByLabel("Description", { exact: true })).toHaveValue(seed.cards.privacy.body);
+      await expect(inspector.getByLabel("Description", { exact: true })).toHaveText(seed.cards.privacy.body);
       await expect(inspector.getByLabel("Title", { exact: true })).toBeEnabled();
       await expect(page.locator(".columns")).toBeVisible();
       await expect(inspector.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
@@ -608,7 +609,7 @@ test("Refresh failure retains selected Card context and unlocks the workspace", 
 
     await expect(inspector).toBeVisible();
     await expect(inspector.getByLabel("Title", { exact: true })).toHaveValue(seed.cards.privacy.title);
-    await expect(inspector.getByLabel("Description", { exact: true })).toHaveValue(seed.cards.privacy.body);
+    await expect(inspector.getByLabel("Description", { exact: true })).toHaveText(seed.cards.privacy.body);
     await expect(inspector.getByLabel("Title", { exact: true })).toBeEnabled();
     await expect(page.getByRole("button", { name: "Actions", exact: true })).toBeEnabled();
     expectNoUnexpectedBrowserErrors(errors, [/503/]);

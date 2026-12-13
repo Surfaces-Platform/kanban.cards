@@ -7,6 +7,9 @@ import {
   type BrowserHarness, type SeededWorkspace
 } from "./support/context-dock-harness";
 
+import { editMarkdown, openMarkdownSource, showDocument } from "./support/document-editor";
+import { parseCardDocument, updateCardDocument } from "../../src/card-document";
+
 let harness: BrowserHarness;
 let seed: SeededWorkspace;
 
@@ -89,56 +92,51 @@ function visibleRefreshFailure(page: Page) {
 for (const width of [1440, 390]) {
   test(`${width}px refresh keeps the board and editing position, captures pending edits, and merges unrelated saved fields`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 });
+    const seeded = seed.cards.desktopDraft;
+    await updateSeededCard(harness, seed.projectId, seeded.id, seeded.version, { nextAction: "Saved follow-up from initial client" });
     await authenticate(page, harness);
-    await openCard(page, seed.cards.desktopDraft.title);
-    const title = page.getByLabel("Title", { exact: true });
-    const description = page.getByLabel("Description", { exact: true });
+    await openCard(page, seeded.title);
+    const source = await openMarkdownSource(page);
     const localTitle = "Local refresh draft";
     const localBody = Array.from({ length: 65 }, (_, index) => `Line ${index}: Keep this unsaved description.`).join("\n");
-    await title.fill(localTitle);
-    await description.fill(localBody);
-    await page.getByLabel("Next actor", { exact: true }).last().selectOption("agent");
-    await page.getByLabel("Priority", { exact: true }).last().selectOption("Low");
-    await page.getByLabel("Blocker", { exact: true }).fill("Local blocker");
+    await editMarkdown(page, { title: localTitle, body: localBody, nextActor: "agent", priority: "Low", blocker: "Local blocker" });
     const url = page.url();
     const historyLength = await page.evaluate(() => history.length);
     const boardCount = await page.locator(".columns button.board-card").count();
     const held = await holdRefresh(page);
     const refresh = await openRefreshMenu(page);
-    await focusSelection(description, 260, 268);
-    await description.evaluate(element => {
+    await focusSelection(source, 260, 268);
+    await source.evaluate(element => {
       element.scrollTop = 110;
       document.querySelector<HTMLElement>(".inspector-content")!.scrollTop = 200;
       document.querySelector<HTMLElement>(".columns")!.scrollLeft = 90;
     });
-    const before = await editingContext(page, description);
+    const before = await editingContext(page, source);
     await refresh.dispatchEvent("click");
     await held.started;
     try {
       await expect(page.locator("body")).toHaveAttribute("data-state", "refreshing");
       await expect(page.locator(".columns button.board-card")).toHaveCount(boardCount);
       if (width === 1440) await expect(page.locator(".columns")).toBeVisible();
-      await expect(description).toBeEnabled();
+      await expect(source).toBeEnabled();
       await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
-      await expectEditingContext(page, description, before);
+      await expectEditingContext(page, source, before);
       await page.keyboard.insertText("typed while loading");
-      const pendingBody = await description.inputValue();
-      await page.getByLabel("Priority", { exact: true }).last().selectOption("High");
-      await focusSelection(description, 279);
-      await description.evaluate(element => { element.scrollTop = 120; });
-      const pending = await editingContext(page, description);
+      const pendingBody = parseCardDocument(await source.inputValue()).body;
+      await source.fill(updateCardDocument(await source.inputValue(), { priority: "High" }));
+      await focusSelection(source, 279);
+      await source.evaluate(element => { element.scrollTop = 120; });
+      const pending = await editingContext(page, source);
       const stored = await readSeededProject(harness, seed.projectId);
       const card = stored.cards.find(candidate => candidate.id === seed.cards.desktopDraft.id)!;
       await updateSeededCard(harness, seed.projectId, card.id, card.version, { nextAction: "Saved follow-up from another client" });
       held.release();
       await expect(page.locator("#toast-region").getByText("Refresh complete", { exact: true })).toBeVisible();
-      await expect(title).toHaveValue(localTitle);
-      await expect(description).toHaveValue(pendingBody);
-      await expect(page.getByLabel("Next actor", { exact: true }).last()).toHaveValue("agent");
-      await expect(page.getByLabel("Priority", { exact: true }).last()).toHaveValue("High");
-      await expect(page.getByLabel("Blocker", { exact: true })).toHaveValue("Local blocker");
-      await expect(page.getByLabel("Next action", { exact: true })).toHaveValue("Saved follow-up from another client");
-      await expectEditingContext(page, description, pending);
+      expect(parseCardDocument(await source.inputValue())).toMatchObject({
+        title: localTitle, body: pendingBody, nextActor: "agent", priority: "High", blocker: "Local blocker",
+        nextAction: "Saved follow-up from another client"
+      });
+      await expectEditingContext(page, source, pending);
       await expect(page.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
       await expect(page.getByRole("heading", { name: "The stored Card changed", exact: true })).toHaveCount(0);
       await expect(page).toHaveURL(url);
@@ -157,10 +155,12 @@ for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 844 });
       await authenticate(page, harness);
       await openCard(page, seed.cards.desktopDraft.title);
-      await page.getByLabel("Title", { exact: true }).fill("Draft retained after refresh failure");
-      await page.getByLabel("Description", { exact: true }).fill("Unsaved body after failure");
-      await page.getByLabel("Next action", { exact: true }).fill("Keep this unsaved next action");
-      const field = page.getByLabel(part === "detail" ? "Title" : "Next action", { exact: true });
+      const draft = { title: "Draft retained after refresh failure", body: "Unsaved body after failure", nextAction: "Keep this unsaved next action" };
+      await editMarkdown(page, draft);
+      const source = await openMarkdownSource(page);
+      if (part === "detail") await showDocument(page);
+      const title = page.getByLabel("Title", { exact: true });
+      const field = part === "detail" ? title : source;
       const boardCount = await page.locator(".columns button.board-card").count();
       const url = page.url();
       const held = await holdRefresh(page, part, true);
@@ -176,8 +176,12 @@ for (const width of [1440, 390]) {
         await expect(visibleRefreshFailure(page)).toBeVisible();
         await expect(visibleRefreshFailure(page)).toContainText("Refresh temporarily unavailable");
         await expect(page.locator(".columns button.board-card")).toHaveCount(boardCount);
-        await expect(page.getByLabel("Title", { exact: true })).toHaveValue("Draft retained after refresh failure");
-        await expect(page.getByLabel("Description", { exact: true })).toHaveValue("Unsaved body after failure");
+        if (part === "detail") {
+          await expect(title).toHaveValue(draft.title);
+          await expect(page.getByLabel("Description", { exact: true })).toHaveText(draft.body);
+        } else {
+          expect(parseCardDocument(await source.inputValue())).toMatchObject(draft);
+        }
         await expectEditingContext(page, field, before);
         await expect(page.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
         await expect(page).toHaveURL(url);
@@ -187,8 +191,8 @@ for (const width of [1440, 390]) {
         await retry.click();
         await expect(page.locator("#toast-region").getByText("Refresh complete", { exact: true })).toBeVisible();
         await expect(visibleRefreshFailure(page)).toHaveCount(0);
-        await expect(page.getByLabel("Title", { exact: true })).toHaveValue("Draft retained after refresh failure");
-        await expect(page.getByLabel("Next action", { exact: true })).toHaveValue("Keep this unsaved next action");
+        const retained = parseCardDocument(await (await openMarkdownSource(page)).inputValue());
+        expect(retained).toMatchObject(draft);
         await expect(page.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
         await expectNoHorizontalOverflow(page, `refresh retry at ${width}px`);
       } finally { held.release(); }
@@ -216,7 +220,7 @@ test("refresh requires an explicit choice for overlapping edits and never writes
     held.release();
     await expect(page.getByRole("heading", { name: "The stored Card changed", exact: true })).toBeVisible();
     await expect(page.getByLabel("Title", { exact: true })).toHaveValue("Local conflicting title");
-    await expect(page.getByLabel("Description", { exact: true })).toHaveValue("Saved unrelated description");
+    await expect(page.getByLabel("Description", { exact: true })).toHaveText("Saved unrelated description");
     await expect(page.getByRole("button", { name: "Save", exact: true })).toHaveCount(0);
     expect(writes).toEqual([]);
     expect((await readSeededProject(harness, seed.projectId)).cards.find(candidate => candidate.id === card.id)?.title).toBe("Saved conflicting title");
@@ -224,7 +228,7 @@ test("refresh requires an explicit choice for overlapping edits and never writes
     await page.getByRole("button", { name: "Save", exact: true }).click();
     await expect.poll(async () => (await readSeededProject(harness, seed.projectId)).cards.find(candidate => candidate.id === card.id)?.title).toBe("Local conflicting title");
     expect(writes).toHaveLength(1);
-    expect(JSON.parse(writes[0]).body).toBe("Saved unrelated description");
+    expect(parseCardDocument(JSON.parse(writes[0]).document)).toMatchObject({ title: "Local conflicting title", body: "Saved unrelated description" });
   } finally { held.release(); }
 });
 
@@ -241,7 +245,8 @@ test("keyboard refresh returns to Actions and adds no history entry before Back 
   await actions.focus();
   await page.keyboard.press("Enter");
   await expect(page.getByRole("button", { name: "New Project", exact: true })).toBeFocused();
-  for (let index = 0; index < 5; index += 1) await page.keyboard.press("Tab");
+  const actionCount = await page.locator("#project-actions-panel").getByRole("button").count();
+  for (let index = 1; index < actionCount; index += 1) await page.keyboard.press("Tab");
   await expect(page.getByRole("button", { name: "Refresh", exact: true })).toBeFocused();
   await page.keyboard.press("Enter");
   await held.started;
@@ -306,8 +311,10 @@ for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 844 });
     await authenticate(page, harness);
     await openCard(page, seed.cards.desktopDraft.title);
-    await page.getByLabel("Description", { exact: true }).fill("A retained draft for visible editing continuity.");
-    const field = page.getByLabel("Next action", { exact: true });
+    const paragraphs = Array.from({ length: 28 }, (_, i) => `Draft paragraph ${i + 1}.`).join("\n\n");
+    await editMarkdown(page, { body: paragraphs });
+    await showDocument(page);
+    const field = page.getByLabel("Add Comment", { exact: true });
     await field.fill("Keep this selection visible during refresh");
     const first = await holdRefresh(page, "detail", true);
     const refresh = await openRefreshMenu(page);
@@ -348,8 +355,10 @@ test("explicit move-conflict focus after refresh overrides the previous editor s
   await page.setViewportSize({ width: 1440, height: 844 });
   await authenticate(page, harness);
   await openCard(page, seed.cards.moveConflict.title);
-  await page.getByLabel("Description", { exact: true }).fill("Local body stays separate from the requested move.");
-  await page.getByRole("button", { name: "Move…", exact: true }).click();
+  const body = Array.from({ length: 40 }, (_, i) => `Local paragraph ${i + 1} stays separate from the requested move.`).join("\n\n");
+  await editMarkdown(page, { body });
+  await showDocument(page);
+  await page.getByRole("button", { name: /^Move from / }).click();
   const stored = await readSeededProject(harness, seed.projectId);
   const card = stored.cards.find(candidate => candidate.id === seed.cards.moveConflict.id)!;
   await updateSeededCard(harness, seed.projectId, card.id, card.version, { nextAction: "Concurrent stored follow-up" });
@@ -378,22 +387,21 @@ test("explicit move-conflict focus after refresh overrides the previous editor s
     await expect(heading).toBeFocused();
     await expect(heading).toBeInViewport({ ratio: 1 });
     await expect(comment).toHaveValue("Keep this unsent Comment");
-    await expect(page.getByLabel("Description", { exact: true })).toHaveValue("Local body stays separate from the requested move.");
+    await expect(page.getByLabel("Description", { exact: true }).locator("p")).toHaveCount(40);
     expect((await readSeededProject(harness, seed.projectId)).cards.find(candidate => candidate.id === card.id)?.columnId).toBe("next");
   } finally { held.release(); }
 });
 
-test("a focused Description Preview moves to visible conflict recovery when refresh must return to Write", async ({ page }) => {
+test("a focused document moves to visible conflict recovery when a concurrent edit overlaps", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 844 });
   await authenticate(page, harness);
   await openCard(page, seed.cards.desktopDraft.title);
-  await page.getByLabel("Description", { exact: true }).fill("# Local description requiring a choice");
-  await page.getByRole("tab", { name: "Preview", exact: true }).click();
-  const preview = page.getByRole("tabpanel", { name: "Preview", exact: true });
+  const description = page.getByLabel("Description", { exact: true });
+  await description.fill("Local description requiring a choice");
   const held = await holdRefresh(page);
   const refresh = await openRefreshMenu(page);
-  await preview.focus();
-  await expect(preview).toBeFocused();
+  await description.focus();
+  await expect(description).toBeFocused();
   await refresh.dispatchEvent("click");
   await held.started;
   try {
@@ -403,10 +411,9 @@ test("a focused Description Preview moves to visible conflict recovery when refr
     held.release();
     const heading = page.getByRole("heading", { name: "The stored Card changed", exact: true });
     await expect(heading).toBeVisible();
-    await expect(preview).toBeHidden();
     await expect(heading).toBeFocused();
     await expect(heading).toBeInViewport({ ratio: 1 });
-    await expect(page.getByLabel("Description", { exact: true })).toHaveValue("# Local description requiring a choice");
+    await expect(description).toHaveText("Local description requiring a choice");
     await expect(page.getByRole("button", { name: "Keep draft", exact: true })).toBeVisible();
   } finally { held.release(); }
 });
@@ -469,9 +476,9 @@ test("320px refresh failure keeps Retry, Move, Close and the focused editor usab
     await expect(visibleRefreshFailure(page)).toBeVisible();
     const retry = page.getByRole("button", { name: "Retry refresh", exact: true });
     const controls = [
-      page.getByRole("tab", { name: "Card", exact: true }),
-      page.getByRole("tab", { name: "Activity", exact: true }),
-      page.getByRole("button", { name: "Move…", exact: true }),
+      page.getByLabel("Card actions", { exact: true }),
+      page.getByRole("button", { name: "Save", exact: true }),
+      page.getByRole("button", { name: /^Move from / }),
       retry,
       page.getByRole("button", { name: "Close Card and return to Next", exact: true })
     ];
@@ -497,7 +504,7 @@ test("320px refresh failure keeps Retry, Move, Close and the focused editor usab
     await retry.click();
     await expect(page.locator("#toast-region").getByText("Refresh complete", { exact: true })).toBeVisible();
     await expect(title).toHaveValue("Narrow draft after refresh failure");
-    await expect(page.getByLabel("Description", { exact: true })).toHaveValue("Retain this unsaved narrow description.");
+    await expect(page.getByLabel("Description", { exact: true })).toHaveText("Retain this unsaved narrow description.");
     await expect(page.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
   } finally { held.release(); }
 });

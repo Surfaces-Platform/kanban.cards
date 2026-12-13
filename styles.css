@@ -2387,3 +2387,96 @@ body[data-state="empty-workspace"] .workbench {
 }
 .comment-heading a { color: inherit; }
 .object-link-status { padding: var(--jk-space-4); max-width: 40rem; }
+
+.team-board { min-inline-size: 0; }
+.team-board-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--jk-space-3); }
+.team-board-heading h1, .team-board-heading .eyebrow { margin-block-end: 0; overflow-wrap: anywhere; }
+.team-project { margin-block-start: var(--jk-space-4); min-inline-size: 0; }
+.team-project h2 { overflow-wrap: anywhere; }
+.team-lanes { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(min(15rem, 85vw), 1fr); overflow-x: auto; gap: var(--jk-space-2); padding: 2px 2px var(--jk-space-2); }
+.team-lane { min-block-size: 6rem; min-inline-size: 0; }
+.team-card { text-decoration: none; color: inherit; }
+.team-list { padding: 0; margin: var(--jk-space-4) 0; list-style: none; }
+.team-list a { display: block; padding: var(--jk-space-3); color: inherit; overflow-wrap: anywhere; border-block-end: 1px solid var(--jk-color-border); }
+
+/* Card documents use the system surface and typography for editable prose. */
+.document-toolbar, .document-navigation, .document-toolbar .inspector-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--jk-space-2);
+}
+.document-toolbar { justify-content: space-between; flex-wrap: wrap; }
+.document-navigation { min-inline-size: 0; flex-wrap: wrap; }
+.document-back, .document-menu summary {
+  background: transparent;
+  color: var(--jk-color-text);
+  border: 0;
+  padding: .5rem;
+  cursor: pointer;
+  font: inherit;
+}
+.document-menu { position: relative; }
+.document-menu summary { list-style: none; min-inline-size: 2.5rem; text-align: center; }
+.document-menu summary::-webkit-details-marker { display: none; }
+.document-menu .menu-panel { inset-inline-end: 0; inset-block-start: 100%; min-inline-size: 12rem; z-index: 4; }
+.document-draft-state { color: var(--jk-color-muted); font-size: .8rem; }
+.card-inspector .document-form {
+  display: block;
+  min-height: 55vh;
+  padding: clamp(1.3rem, 4vw, 3.5rem) clamp(1rem, 3vw, 2.5rem);
+}
+/* A refresh status above the editor must leave enough scroll range to keep
+   the focused text at its previous position, including on a short card. */
+.card-inspector .inspector-panel { min-block-size: calc(100% - 4rem); }
+.card-document-page { max-inline-size: 48rem; margin: 0 auto; }
+.card-document-page h1 { margin: 0 0 1.5rem; line-height: 1.18; }
+.card-inspector .document-title, .card-inspector .document-source, .card-inspector .document-body {
+  box-sizing: border-box;
+  display: block;
+  inline-size: 100%;
+  background: transparent;
+  color: var(--jk-color-text);
+  border: 0;
+  box-shadow: none;
+  border-radius: 0;
+  padding: 0;
+}
+.card-inspector .document-title {
+  font: inherit;
+  font-size: clamp(1.7rem,3vw,2.35rem);
+  font-weight: 760;
+  line-height: 1.2;
+  letter-spacing: -.035em;
+  min-block-size: 1.25em;
+  resize: none;
+  field-sizing: content;
+}
+.document-title:focus-visible, .document-body:focus-visible, .document-source:focus-visible {
+  outline: 2px solid var(--jk-color-focus);
+  outline-offset: 4px;
+}
+.card-inspector .document-body {
+  line-height: 1.65;
+  font-size: 1.04rem;
+  min-block-size: 16rem;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  position: relative;
+}
+.document-body.ProseMirror ul, .document-body.ProseMirror ol { padding-inline-start: 1.75rem; }
+.document-body p { margin-block: .55em; }
+.document-body img.ProseMirror-separator { inline-size: 0; block-size: 0; display: inline; }
+.document-body .ProseMirror-trailingBreak { display: inline; }
+.card-inspector .document-source { min-block-size: 23rem; line-height: 1.55; resize: vertical; }
+.document-navigation .jk-field { display: flex; align-items: center; gap: .35rem; margin: 0; }
+.document-navigation .jk-field label { font-size: .8rem; white-space: nowrap; }
+.document-navigation .select-control { inline-size: auto; max-inline-size: 10rem; }
+@media (max-width: 38rem) {
+  .document-toolbar .document-draft-state { display: none; }
+  .document-toolbar { row-gap: .25rem; }
+  .document-toolbar[data-refresh-failed="true"],
+  .document-toolbar[data-refresh-failed="true"] .document-navigation,
+  .document-toolbar[data-refresh-failed="true"] .inspector-toolbar-actions { gap: .15rem; }
+  .document-toolbar[data-refresh-failed="true"] .document-back span { display: none; }
+  .document-toolbar[data-refresh-failed="true"] .document-back { min-inline-size: 2.75rem; }
+}

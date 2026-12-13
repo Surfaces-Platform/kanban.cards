@@ -92,6 +92,16 @@ Replacing `columns` requires the complete desired column list. Preserve IDs for 
 
 ## Cards
 
+### Documents, contracts, and team views
+
+`GET /projects/:projectId/cards/:cardId` returns `{ card, projectRevision }`. A Card includes `document` (exact Markdown), `contractId`, `version`, `blocked`, and its home-project placement. The document starts with optional frontmatter followed by a title heading and a free Markdown body. Supported descriptive keys are `team`, `next_actor`, `next_action`, `priority`, and `blocker`. Only explicit state operations move, block, unblock, archive, or restore a Card.
+
+`GET /contracts` lists the current contract definitions. Create a card with `{ "document": "# Prepare release notes", "contractId": "basic@1" }`. Document PATCH accepts `{ "document": "…" }` with the current card version. Submit a contract change as a separate versioned PATCH of `contractId`. Choose a project's `defaultContractId` and stable `reviewColumnId` through project POST or PATCH. Moving a `handoff@1` card to the bound Review column validates the saved document. A failure returns HTTP 422 with `findings` containing `ruleId`, `field`, `line`, and `message`. Save any correction, then choose the destination again. On a version conflict, retrieve the latest card before reconciling.
+
+`GET /teams` returns the authenticated workspace's active team keys in `teams`. `GET /teams/:team` returns `team` and `projects`. Each group has the home project's ID, name and ordered columns, and lists matching active cards. Team keys match exactly.
+
+### Compatibility fields
+
 Every Card includes these structured work fields:
 
 | Field | Stored value | Default |
@@ -114,7 +124,7 @@ Return `{ "cards": Card[], "projectRevision": number }`. Active cards are return
 | `blocked` | `true`, `false` |
 | `includeArchived` | `true`, `false` |
 
-All supplied filters must match. `unassigned` matches `nextActor: null`; `unset` matches `priority: null`. `blocked=true` matches a nonempty blocker; `blocked=false` matches an empty blocker. Omitted filters include every value for that field. Supply each parameter once. Unknown names, repeated parameters, and invalid values return `400`.
+All supplied filters must match. `unassigned` matches `nextActor: null`; `unset` matches `priority: null`. `blocked` filters the stored workflow flag. A Markdown blocker explanation may remain on an unblocked card. Omitted filters include every value for that field. Supply each parameter once. Unknown names, repeated parameters, and invalid values return `400`.
 
 For example, `GET /projects/:projectId/cards?nextActor=agent&priority=High&blocked=false` returns active High-priority cards ready for agent work.
 
@@ -134,7 +144,7 @@ For example, `GET /projects/:projectId/cards?nextActor=agent&priority=High&block
 }
 ```
 
-Only `title` is required. Return `201 { "card": Card, "projectRevision": 2 }`. Reusing an existing `externalKey` in the project returns that card with `200` and `"deduplicated": true`.
+When using legacy content fields, only `title` is required. A document write supplies the title in its first heading. Return `201 { "card": Card, "projectRevision": 2 }`. Reusing an existing `externalKey` in the project returns that card with `200` and `"deduplicated": true`.
 
 An idempotent retry returns the recorded status and Card snapshot, even if the live card has changed. Cached snapshots from before the structured work fields were added receive the defaults above. Existing snapshot content, versions, timestamps, project revision, and deduplication flag are preserved; the retry creates no additional card or activity. Comment responses retain their compact `card: { id, version }` reference.
 
@@ -142,7 +152,7 @@ Use `null` to clear `nextActor` or `priority`. `nextAction` and `blockedReason` 
 
 ### `PATCH /projects/:projectId/cards/:cardId`
 
-Accept any of `title`, `body`, `columnId`, `position`, `archivedAt`, `nextActor`, `nextAction`, `priority`, or `blockedReason`. Omitted fields remain unchanged. Enum and clearing rules match card creation. Moving a card is a patch with `columnId` and optional `position`. Archiving is a patch with an ISO timestamp in `archivedAt`. Return `{ "card": Card, "projectRevision": number }`.
+Legacy writes accept `title`, `body`, `columnId`, `position`, `archivedAt`, `nextActor`, `nextAction`, `priority`, or `blockedReason`. Omitted fields remain unchanged. Enum and clearing rules match card creation. Moving a card is a patch with `columnId` and optional `position`. An explicit `{ "blocked": true }` or `{ "blocked": false }` changes blocking state. A changed legacy `blockedReason` preserves the old blocking behavior. Archive with an ISO timestamp in `archivedAt`, and restore with `null`. Return `{ "card": Card, "projectRevision": number }`.
 
 Supply the card's current `version` through required `X-Kanban-Version`; omission returns `428`. Adding a comment increments the Card version returned in the comment response's compact `card` reference.
 

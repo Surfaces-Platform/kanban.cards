@@ -81,12 +81,25 @@ async function run(action: string | undefined, opts: CliOptions, context: Runtim
 
   if (action === "session") return request("/session", {}, context);
   if (action === "projects") return request("/projects", {}, context);
+  if (action === "contracts" || action === "teams") {
+    assertKnownOptions(opts, ["repo"]);
+    return request(`/${action}`, {}, context);
+  }
+  if (action === "team") {
+    assertKnownOptions(opts, ["team", "repo"]);
+    const team = stringOption(opts, "team");
+    if (team === "." || team === ".." || team.includes("/")) throw new Error("Invalid team key.");
+    return request(`/teams/${encodeURIComponent(team)}`, {}, context);
+  }
 
   if (action === "create-project") {
     requireOption(opts, "name");
     const body: Record<string, unknown> = { name: stringOption(opts, "name") };
     copyTextOption(opts, body, "description");
     if (opts.columns !== undefined) body.columns = columnsOption(opts.columns);
+    copyStringOption(opts, body, "default-contract", "defaultContractId");
+    copyTextOption(opts, body, "review-column", "reviewColumnId");
+    if (body.reviewColumnId === "") body.reviewColumnId = null;
     return request("/projects", {
       method: "POST",
       body,
@@ -114,6 +127,9 @@ async function run(action: string | undefined, opts: CliOptions, context: Runtim
     copyStringOption(opts, body, "name");
     copyTextOption(opts, body, "description");
     if (opts.columns !== undefined) body.columns = columnsOption(opts.columns);
+    copyStringOption(opts, body, "default-contract", "defaultContractId");
+    copyTextOption(opts, body, "review-column", "reviewColumnId");
+    if (body.reviewColumnId === "") body.reviewColumnId = null;
     requireNonEmptyBody(body, action);
     return request(projectPath, {
       method: "PATCH",
@@ -132,14 +148,42 @@ async function run(action: string | undefined, opts: CliOptions, context: Runtim
     return request(`${projectPath}/cards${query.size ? `?${query}` : ""}`, {}, context);
   }
 
+  if (action === "card" || action === "export-card") {
+    assertKnownOptions(opts, action === "card" ? ["project", "repo", "card"] : ["project", "repo", "card", "out"]);
+    const cardId = stringOption(opts, "card");
+    const result = await request(`${projectPath}/cards/${encodeURIComponent(cardId)}`, {}, context);
+    if (action === "card") return result;
+    if (!isRecord(result) || !isRecord(result.card) || typeof result.card.document !== "string") {
+      throw new Error("The server did not return the card's Markdown document.");
+    }
+    const card = result.card;
+    const source = result.card.document;
+    const output = optionalStringOption(opts, "out");
+    if (!output || output === "-") {
+      process.stdout.write(source);
+      return;
+    }
+    await fs.writeFile(output, source, { flag: "wx", mode: 0o600 });
+    return { path: path.resolve(output), cardId: card.id, version: card.version, contractId: card.contractId };
+  }
+
+  if (action === "set-card-contract" || action === "block-card" || action === "unblock-card" || action === "restore-card") {
+    const allowed = ["project", "repo", "card", "version"];
+    if (action === "set-card-contract") allowed.push("contract");
+    assertKnownOptions(opts, allowed);
+    const body = action === "set-card-contract" ? { contractId: stringOption(opts, "contract") }
+      : action === "restore-card" ? { archivedAt: null } : { blocked: action === "block-card" };
+    return request(`${projectPath}/cards/${encodeURIComponent(stringOption(opts, "card"))}`, {
+      method: "PATCH", body, expectedVersion: stringOption(opts, "version")
+    }, context);
+  }
+
   if (action === "create-card") {
-    assertKnownOptions(opts, ["project", "repo", "title", "body", "column", "position", "external-key", "idempotency-key", "next-actor", "next-action", "priority", "blocked-reason"]);
-    requireOption(opts, "title");
-    const body: Record<string, unknown> = { title: stringOption(opts, "title") };
-    copyTextOption(opts, body, "body");
+    assertKnownOptions(opts, ["project", "repo", "title", "body", "column", "position", "external-key", "idempotency-key", "next-actor", "next-action", "priority", "blocked-reason", "document-file", "contract"]);
+    const body = await cardContent(opts, true);
+    copyStringOption(opts, body, "contract", "contractId");
     copyStringOption(opts, body, "column", "columnId");
     copyStringOption(opts, body, "external-key", "externalKey");
-    copyCardMetadataOptions(opts, body);
     if (opts.position !== undefined) body.position = numberOption(opts, "position");
     const externalKey = optionalStringOption(opts, "external-key");
     return request(`${projectPath}/cards`, {
@@ -150,12 +194,9 @@ async function run(action: string | undefined, opts: CliOptions, context: Runtim
   }
 
   if (action === "update-card") {
-    assertKnownOptions(opts, ["project", "repo", "card", "title", "body", "version", "next-actor", "next-action", "priority", "blocked-reason"]);
+    assertKnownOptions(opts, ["project", "repo", "card", "title", "body", "version", "next-actor", "next-action", "priority", "blocked-reason", "document-file"]);
     const cardId = stringOption(opts, "card");
-    const body: Record<string, unknown> = {};
-    copyStringOption(opts, body, "title");
-    copyTextOption(opts, body, "body");
-    copyCardMetadataOptions(opts, body);
+    const body = await cardContent(opts, false);
     requireNonEmptyBody(body, action);
     return request(`${projectPath}/cards/${encodeURIComponent(cardId)}`, {
       method: "PATCH",
@@ -484,6 +525,9 @@ async function request(pathname: string, options: RequestOptions, context: Runti
     const message = isRecord(data) && typeof data.error === "string"
       ? data.error
       : `Request failed with ${response.status}${response.statusText ? ` ${response.statusText}` : ""}`;
+    if (isRecord(data) && (Array.isArray(data.findings) || data.currentVersion !== undefined)) {
+      throw new Error(JSON.stringify({ error: message, status: response.status, findings: data.findings, currentVersion: data.currentVersion }));
+    }
     throw new Error(message);
   }
   return data;
@@ -632,6 +676,22 @@ function copyTextOption(opts: CliOptions, body: Record<string, unknown>, option:
   body[field] = opts[option];
 }
 
+async function cardContent(opts: CliOptions, creating: boolean): Promise<Record<string, unknown>> {
+  if (opts["document-file"] !== undefined) {
+    const fields = ["title", "body", "next-actor", "next-action", "priority", "blocked-reason"];
+    if (fields.some(key => opts[key] !== undefined)) throw new Error("--document-file cannot be combined with individual card content fields.");
+    const file = stringOption(opts, "document-file");
+    if (file === "-" && process.stdin.isTTY) throw new Error("Pipe the Markdown document to standard input or supply a file.");
+    return { document: file === "-" ? await readStdin() : await fs.readFile(file, "utf8") };
+  }
+  const body: Record<string, unknown> = {};
+  if (creating) requireOption(opts, "title");
+  copyStringOption(opts, body, "title");
+  copyTextOption(opts, body, "body");
+  copyCardMetadataOptions(opts, body);
+  return body;
+}
+
 function copyCardMetadataOptions(opts: CliOptions, body: Record<string, unknown>): void {
   if (opts["next-actor"] !== undefined) {
     const value = enumOption(opts, "next-actor", ["human", "agent", "unassigned"]);
@@ -764,10 +824,19 @@ function usage(): Record<string, unknown> {
       "setup [--url <api-url>] [--actor <label>] --token-stdin",
       "session",
       "projects",
-      "create-project --name <name> [--description <text>] [--columns <comma-list-or-json>] [--idempotency-key <key>]",
+      "contracts",
+      "teams",
+      "team --team <team-key>",
+      "card [--project <project-id>] --card <card-id>",
+      "export-card [--project <project-id>] --card <card-id> [--out <new-file>] (default: exact Markdown to stdout)",
+      "create-card [--project <project-id>] --document-file <file|-> [--contract <contract-id>] [--column <column-id>] [--external-key <key>]",
+      "update-card [--project <project-id>] --card <card-id> --version <version> --document-file <file|->",
+      "set-card-contract [--project <project-id>] --card <card-id> --version <version> --contract <contract-id>",
+      "block-card | unblock-card | restore-card [--project <project-id>] --card <card-id> --version <version>",
+      "create-project --name <name> [--description <text>] [--columns <comma-list-or-json>] [--default-contract <contract-id>] [--review-column <column-id>] [--idempotency-key <key>]",
       "bind --project <project-id> [--repo <path>]",
       "project [--project <project-id>] [--repo <path>]",
-      "update-project [--project <project-id>] [--name <name>] [--description <text>] [--columns <comma-list-or-json>] --version <version>",
+      "update-project [--project <project-id>] [--name <name>] [--description <text>] [--columns <comma-list-or-json>] [--default-contract <contract-id>] [--review-column <column-id>] --version <version>",
       "cards [--project <project-id>] [--next-actor human|agent|unassigned] [--priority High|Medium|Low|unset] [--blocked true|false] [--include-archived true|false]",
       "create-card [--project <project-id>] --title <title> [--body <text>] [--column <column-id>] [--position <number>] [--external-key <key>] [--idempotency-key <key>] [--next-actor human|agent|unassigned] [--next-action <text>] [--priority High|Medium|Low|unset] [--blocked-reason <text>]",
       "update-card [--project <project-id>] --card <card-id> [--title <title>] [--body <text>] [--next-actor human|agent|unassigned] [--next-action <text>] [--priority High|Medium|Low|unset] [--blocked-reason <text>] --version <version>",

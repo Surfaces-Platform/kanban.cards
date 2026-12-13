@@ -1,9 +1,13 @@
+import { readTeam, renderTeamView, teamPath, teamFromUrl, type TeamView } from "./team-board";
 import { objectPath, parseObjectRoute, safeObjectReturnPath, type ObjectRoute } from "../object-urls";
-import { RecoveryStore, RecoveryMap, reconcileCardValues, cardTextFields, type CardTextField, type ReconciliationField } from "./recovery";
+import { RecoveryStore, RecoveryMap, cardTextFields, type CardTextField, type ReconciliationField } from "./recovery";
 import { renderProductName } from "../brand";
 import { passkeyFormCopy, publicPageTitle, renderPublicHomepage, renderPublicWebsite, usesPublicWebsite } from "../public-website";
 import { syncPublicWebsiteMenu } from "./public-website-menu";
 import { renderCardMarkdown } from "./markdown";
+import { parseCardDocument, updateCardDocument } from "../card-document";
+import { applyTextareaEdit, mountDocumentEditor, detachDocumentEditor, clearDocumentEditor, currentEditorBody, focusBodyList, documentBlockTokens } from "./document-editor";
+import { mergeDocument } from "./document-merge";
 import { startRegistration, startAuthentication, type PublicKeyCredentialCreationOptionsJSON, type PublicKeyCredentialRequestOptionsJSON } from "@simplewebauthn/browser";
 
 declare global {
@@ -16,7 +20,7 @@ type Revision = string | number;
 type AccessContext = "auth" | "local" | "root" | "workspace";
 type ProjectEditorMode = "create" | "edit" | null;
 type InspectorTab = "card" | "activity";
-type DescriptionView = "write" | "preview";
+type DocumentView = "rendered" | "source";
 type NextActor = "human" | "agent" | null;
 type CardPriority = "High" | "Medium" | "Low" | null;
 interface CardFields {
@@ -93,6 +97,8 @@ interface CardComment {
 }
 
 interface ProjectCard extends CardFields {
+  document: string;
+  blocked: boolean;
   id: string;
   title: string;
   body: string;
@@ -156,6 +162,9 @@ interface AuthNotice {
 }
 
 interface CardDraft extends CardFields {
+  document?: string;
+  baseDocument?: string;
+  conflictLocal?: string;
   projectId: string;
   cardId: string | null;
   title: string;
@@ -214,7 +223,7 @@ interface CardConflict {
   projectId: string;
   cardId: string;
   latestLoaded: boolean;
-  fields?: ReconciliationField[];
+  fields?: Array<ReconciliationField | "document">;
 }
 
 interface MoveConflict extends CardConflict {
@@ -255,7 +264,7 @@ class LocalActionBlockedError extends Error {}
 class ApiError extends Error {
   readonly status: number;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, readonly findings: Array<{ ruleId: string; field: string; line: number; message: string }> = []) {
     super(message);
     this.name = "ApiError";
     this.status = status;
@@ -351,12 +360,13 @@ let pendingSelectionRestore: { id: string; start: number; end: number; direction
 let pendingElementScrollRestore: Array<{ selector: string; top: number; left: number }> = [];
 let pendingFocusViewportRestore: { id: string; top: number; left: number } | null = null;
 let inspectorTab: InspectorTab = "card";
-let descriptionView: DescriptionView = "write";
+let documentView: DocumentView = "rendered";
 let descriptionSelection: { start: number; end: number; direction: "forward" | "backward" | "none" } | null = null;
 let accountPanelOpen = false;
 let projectActionsOpen = false;
 let sessionEpoch = 0;
 let activityFeed: ActivityFeed | null = null;
+let teamView: TeamView | null = null;
 const recoveryStorage: Storage = {
   get length() { return window.localStorage.length; },
   key: index => window.localStorage.key(index),
@@ -475,7 +485,13 @@ function normalizeComment(value: unknown): CardComment {
 
 function normalizeCard(value: unknown): ProjectCard {
   const card = objectValue(value);
+  const fields = normalizeCardFields(card);
   return {
+    document: typeof card.document === "string" ? card.document : updateCardDocument("# ", {
+      title: String(card.title || "Untitled Card"), body: String(card.body ?? card.description ?? ""),
+      nextActor: fields.nextActor, nextAction: fields.nextAction, priority: fields.priority, blocker: fields.blockedReason
+    }),
+    blocked: typeof card.blocked === "boolean" ? card.blocked : Boolean(fields.blockedReason.trim()),
     id: String(card.id || ""),
     title: String(card.title || "Untitled Card"),
     body: String(card.body ?? card.description ?? card.summary ?? ""),
@@ -733,8 +749,9 @@ function normalizeWorkspaceAccess(value: unknown): WorkspaceAccess {
 
 function patchIntentKind(body: Record<string, unknown>): string {
   if ("columnId" in body) return "placement";
+  if ("blocked" in body) return body.blocked ? "block" : "unblock";
   if ("archivedAt" in body) return body.archivedAt === null ? "restore" : "archive";
-  if ("title" in body || "nextActor" in body || "blockedReason" in body) return "card-text";
+  if ("document" in body || "title" in body || "nextActor" in body || "blockedReason" in body) return "card-text";
   return `project:${Object.keys(body).sort().join(",")}`;
 }
 
@@ -813,7 +830,7 @@ async function api<T = unknown>(path: string, options: RequestOptions = {}): Pro
     }
     const record = objectValue(payload);
     const text = typeof payload === "string" && !payload.trimStart().startsWith("<") ? payload.slice(0, 240) : "";
-    throw new ApiError(response.status, String(record.error || record.message || text || `Request failed (${response.status})`));
+    throw new ApiError(response.status, String(record.error || record.message || text || `Request failed (${response.status})`), Array.isArray(record.findings) ? record.findings : []);
   }
   if (options.method === "PATCH") pendingPatches.set(path, { body: objectValue(options.body), revision: options.revision ?? null, response: payload });
   if (postEntry) pendingIdempotencyKeys.set(postEntry[0], { ...postEntry[1], response: payload });
@@ -866,7 +883,7 @@ function cardMatchesFilters(card: ProjectCard, project: Project): boolean {
   const filters = cardFilters(project);
   return (filters.nextActor === "all" || (filters.nextActor === "unassigned" ? card.nextActor === null : card.nextActor === filters.nextActor))
     && (filters.priority === "all" || (filters.priority === "unset" ? card.priority === null : card.priority === filters.priority))
-    && (filters.blocked === "all" || (filters.blocked === "blocked" ? Boolean(card.blockedReason.trim()) : !card.blockedReason.trim()));
+    && (filters.blocked === "all" || (filters.blocked === "blocked" ? card.blocked : !card.blocked));
 }
 
 function visibleCards(project: Project): ProjectCard[] {
@@ -962,12 +979,13 @@ function resetMoveContext(): void {
 }
 
 function resetDescriptionContext(): void {
-  descriptionView = "write";
+  documentView = "rendered";
+  clearDocumentEditor();
   descriptionSelection = null;
 }
 
 function captureDescriptionSelection(): void {
-  const textarea = document.querySelector<HTMLTextAreaElement>("#card-body-input");
+  const textarea = document.querySelector<HTMLTextAreaElement>("#card-source-input");
   if (!textarea) return;
   descriptionSelection = {
     start: textarea.selectionStart,
@@ -977,8 +995,8 @@ function captureDescriptionSelection(): void {
 }
 
 function restoreDescriptionSelection(): void {
-  if (descriptionView !== "write" || !descriptionSelection) return;
-  const textarea = document.querySelector<HTMLTextAreaElement>("#card-body-input");
+  if (documentView !== "source" || !descriptionSelection) return;
+  const textarea = document.querySelector<HTMLTextAreaElement>("#card-source-input");
   if (!textarea) return;
   const end = textarea.value.length;
   textarea.setSelectionRange(
@@ -1166,7 +1184,7 @@ function renderWorkspaceSwitcher(): string {
   const workspace = session?.workspace;
   if (accessContext !== "workspace" || !workspace) return renderButton("Workspace Activity", "show-workspace-activity", { disabled: workspaceLocked() });
   const locked = workspaceLocked();
-  return `<div class="header-workspace-switcher"><button id="workspace-switcher-trigger" class="jk-button workspace-switcher-trigger" type="button" data-action="toggle-workspace-menu" aria-label="Workspace: ${escapeHtml(workspace.name)}" aria-expanded="${workspaceMenuOpen}" aria-controls="workspace-switcher-panel"${disabledAttribute(locked)}><span>${escapeHtml(workspace.name)}</span><span aria-hidden="true">⌄</span></button>${workspaceMenuOpen ? `<section id="workspace-switcher-panel" class="menu-panel workspace-switcher-panel" aria-labelledby="workspace-switcher-trigger"><p class="workspace-current"><span aria-hidden="true">✓ </span>${escapeHtml(workspace.name)}<span class="jk-visually-hidden">, current Workspace</span></p>${renderButton("Copy Workspace link", "copy-workspace-link", { disabled: locked })}${renderButton("Workspace Activity", "show-workspace-activity", { disabled: locked })}${renderButton("Switch Workspace…", "choose-workspace", { disabled: locked })}<hr>${renderButton("New Workspace…", "new-workspace", { disabled: locked })}</section>` : ""}</div>`;
+  return `<div class="header-workspace-switcher"><button id="workspace-switcher-trigger" class="jk-button workspace-switcher-trigger" type="button" data-action="toggle-workspace-menu" aria-label="Workspace: ${escapeHtml(workspace.name)}" aria-expanded="${workspaceMenuOpen}" aria-controls="workspace-switcher-panel"${disabledAttribute(locked)}><span>${escapeHtml(workspace.name)}</span><span aria-hidden="true">⌄</span></button>${workspaceMenuOpen ? `<section id="workspace-switcher-panel" class="menu-panel workspace-switcher-panel" aria-labelledby="workspace-switcher-trigger"><p class="workspace-current"><span aria-hidden="true">✓ </span>${escapeHtml(workspace.name)}<span class="jk-visually-hidden">, current Workspace</span></p>${renderButton("Copy Workspace link", "copy-workspace-link", { disabled: locked })}${renderButton("Workspace Activity", "show-workspace-activity", { disabled: locked })}${renderButton("Team boards", "show-team-boards", { disabled: locked })}${renderButton("Switch Workspace…", "choose-workspace", { disabled: locked })}<hr>${renderButton("New Workspace…", "new-workspace", { disabled: locked })}</section>` : ""}</div>`;
 }
 
 function renderHeader(): string {
@@ -1214,6 +1232,7 @@ function renderAgentConnections(): string {
 }
 
 function renderProjectContext(): string {
+  if (teamView) return "";
   const project = activeProject;
   const locked = workspaceLocked();
   const choices = projects.length
@@ -1236,7 +1255,7 @@ function renderProjectContext(): string {
 function renderProjectActions(project: Project): string {
   const locked = workspaceLocked();
   const label = projectLoading || mutationKind === "refresh" ? "Refreshing…" : "Refresh";
-  return `<div class="project-action-menu"><button id="project-actions-trigger" class="jk-button action-menu-trigger" type="button" data-action="toggle-project-actions" aria-expanded="${projectActionsOpen ? "true" : "false"}" aria-controls="project-actions-panel"${projectLoading ? ' aria-disabled="true"' : ""}${disabledAttribute(locked && !projectLoading, true)}><span>Actions</span><span aria-hidden="true">•••</span></button>${projectActionsOpen ? `<section id="project-actions-panel" class="menu-panel action-panel" aria-labelledby="project-actions-trigger">${renderButton("New Project", "new-project", { disabled: locked })}${renderButton("New Card", "new-card", { disabled: locked, data: `data-column-id="${escapeHtml(newCardColumn(project))}"` })}${renderButton("Edit Project", "edit-project", { disabled: locked })}${renderButton("Copy Project link", "copy-project-link", { disabled: locked })}${renderButton("Project Activity", "show-project-activity", { disabled: locked })}${renderButton(label, "refresh-project", { disabled: locked })}</section>` : ""}</div>`;
+  return `<div class="project-action-menu"><button id="project-actions-trigger" class="jk-button action-menu-trigger" type="button" data-action="toggle-project-actions" aria-expanded="${projectActionsOpen ? "true" : "false"}" aria-controls="project-actions-panel"${projectLoading ? ' aria-disabled="true"' : ""}${disabledAttribute(locked && !projectLoading, true)}><span>Actions</span><span aria-hidden="true">•••</span></button>${projectActionsOpen ? `<section id="project-actions-panel" class="menu-panel action-panel" aria-labelledby="project-actions-trigger">${renderButton("New Project", "new-project", { disabled: locked })}${renderButton("New Card", "new-card", { disabled: locked, data: `data-column-id="${escapeHtml(newCardColumn(project))}"` })}${renderButton("Edit Project", "edit-project", { disabled: locked })}${renderButton("Copy Project link", "copy-project-link", { disabled: locked })}${renderButton("Project Activity", "show-project-activity", { disabled: locked })}${accessContext === "local" ? renderButton("Team boards", "show-team-boards", { disabled: locked }) : ""}${renderButton(label, "refresh-project", { disabled: locked })}</section>` : ""}</div>`;
 }
 
 function currentArchiveReceipt(projectId: string): ArchiveReceipt | null {
@@ -1389,7 +1408,7 @@ function renderMobileColumnSelector(project: Project): string {
 function renderBoardCard(card: ProjectCard): string {
   const summary = bodySummary(card.body);
   const hasRetainedDraft = Boolean(activeProject && retainedDrafts.has(draftKey(activeProject.id, card.id)));
-  const metadata = [card.nextActor ? `<span>Next: ${card.nextActor === "human" ? "You" : "Agent"}</span>` : "", card.priority ? `<span>${card.priority} priority</span>` : "", card.blockedReason.trim() ? `<span>Blocked</span>` : ""].filter(Boolean).join("");
+  const metadata = [card.nextActor ? `<span>Next: ${card.nextActor === "human" ? "You" : "Agent"}</span>` : "", card.priority ? `<span>${card.priority} priority</span>` : "", card.blocked ? `<span>Blocked</span>` : ""].filter(Boolean).join("");
   return `<button class="board-card jk-card" type="button" data-action="open-card" data-card-id="${escapeHtml(card.id)}" aria-current="${card.id === selectedCardId ? "true" : "false"}"${disabledAttribute(workspaceLocked())}><span class="card-title">${escapeHtml(card.title)}</span>${metadata ? `<span class="card-work-meta jk-meta">${metadata}</span>` : ""}${card.nextAction ? `<span class="card-next-action">${escapeHtml(card.nextAction)}</span>` : ""}${summary ? `<span class="card-summary">${escapeHtml(summary)}</span>` : ""}<span class="card-meta">${hasRetainedDraft ? `<span class="card-draft-state jk-meta">Draft retained</span>` : ""}<span>${card.comments.length} ${card.comments.length === 1 ? "Comment" : "Comments"}</span><span>${escapeHtml(formatRecency(card.updatedAt || card.createdAt))}</span></span></button>`;
 }
 
@@ -1424,6 +1443,7 @@ function storedCardDraft(project: Project, card: ProjectCard | null): CardDraft 
   return {
     projectId: project.id,
     cardId: card?.id || null,
+    document: card?.document || "# ", baseDocument: card?.document || "# ",
     title: card?.title || "",
     body: card?.body || "",
     ...normalizeCardFields(card || {}),
@@ -1442,8 +1462,30 @@ function storedCardDraft(project: Project, card: ProjectCard | null): CardDraft 
   };
 }
 
+function upgradeCardDraft(draft: CardDraft, card: ProjectCard | null): CardDraft {
+  if (typeof draft.document === "string" && typeof draft.baseDocument === "string") return draft;
+  const baseDocument = updateCardDocument(card?.document || "# ", {
+    title: draft.baseTitle, body: draft.baseBody, nextActor: draft.baseNextActor, nextAction: draft.baseNextAction,
+    priority: draft.basePriority, blocker: draft.baseBlockedReason
+  });
+  return { ...draft, baseDocument, document: updateCardDocument(baseDocument, {
+    title: draft.title, body: draft.body, nextActor: draft.nextActor, nextAction: draft.nextAction, priority: draft.priority, blocker: draft.blockedReason
+  }) };
+}
+
 function currentCardDraft(project: Project, card: ProjectCard | null): CardDraft {
-  return retainedDrafts.get(draftKey(project.id, card?.id || null)) || storedCardDraft(project, card);
+  const stored = retainedDrafts.get(draftKey(project.id, card?.id || null));
+  return stored ? upgradeCardDraft(stored, card) : storedCardDraft(project, card);
+}
+
+function projectDocument(draft: CardDraft, document: string): CardDraft {
+  try {
+    const parsed = parseCardDocument(document, { draft: true });
+    return { ...draft, document, title: parsed.title, body: parsed.body, nextActor: parsed.nextActor,
+      nextAction: parsed.nextAction, priority: parsed.priority, blockedReason: parsed.blocker };
+  } catch {
+    return { ...draft, document };
+  }
 }
 
 function renderComments(card: ProjectCard): string {
@@ -1473,7 +1515,7 @@ function renderComments(card: ProjectCard): string {
 
 function renderActivity(card: ProjectCard): string {
   const activity = (activeProject?.activity || []).filter((item) => item.cardId === card.id).slice(-12).reverse();
-  return `<section id="activity-panel" class="activity-panel" role="tabpanel" aria-labelledby="activity-tab" tabindex="0"><ol class="activity-list">${activity.map((item) => `<li><span>${escapeHtml(item.summary)}</span><span class="activity-actor jk-meta">By ${escapeHtml(item.actorLabel)}</span><time class="jk-meta" datetime="${escapeHtml(item.createdAt)}">${escapeHtml(formatDate(item.createdAt))}</time></li>`).join("")}</ol>${activity.length ? "" : `<p class="quiet">No Activity for this Card yet.</p>`}</section>`;
+  return `<section id="activity-panel" class="activity-panel" role="region" aria-label="Card activity" tabindex="0"><ol class="activity-list">${activity.map((item) => `<li><span>${escapeHtml(item.summary)}</span><span class="activity-actor jk-meta">By ${escapeHtml(item.actorLabel)}</span><time class="jk-meta" datetime="${escapeHtml(item.createdAt)}">${escapeHtml(formatDate(item.createdAt))}</time></li>`).join("")}</ol>${activity.length ? "" : `<p class="quiet">No Activity for this Card yet.</p>`}</section>`;
 }
 
 function renderCreateDestination(project: Project, draft: CardDraft): string {
@@ -1486,14 +1528,21 @@ function renderCreateDestination(project: Project, draft: CardDraft): string {
       name: "columnId",
       value: draft.columnId,
       choices: project.columns.map((column) => ({ value: column.id, label: column.name })),
-      ariaDescribedBy: "card-create-column-help"
-    }),
-    hint: "Choose the Column where this new Card will begin."
-  }).replace('<p class="jk-help">', '<p class="jk-help" id="card-create-column-help">');
+    })
+  });
 }
 
-function renderCardWorkFields(draft: CardDraft): string {
-  return `<div class="card-work-fields"><div class="card-work-choices">${renderField({ id: "card-next-actor", label: "Next actor", control: renderSelect({ id: "card-next-actor", allowDuringRefresh: true, name: "nextActor", value: draft.nextActor || "", choices: [{ value: "", label: "Unassigned" }, { value: "human", label: "You" }, { value: "agent", label: "Agent" }] }) })}${renderField({ id: "card-priority", label: "Priority", control: renderSelect({ id: "card-priority", allowDuringRefresh: true, name: "priority", value: draft.priority || "", choices: [{ value: "", label: "Unset" }, { value: "High", label: "High" }, { value: "Medium", label: "Medium" }, { value: "Low", label: "Low" }] }) })}</div>${renderField({ id: "card-next-action", label: "Next action", control: renderTextArea({ id: "card-next-action", allowDuringRefresh: true, name: "nextAction", value: draft.nextAction, rows: 2, placeholder: "What should happen next?" }) })}${renderField({ id: "card-blocked-reason", label: "Blocker", control: renderTextArea({ id: "card-blocked-reason", allowDuringRefresh: true, name: "blockedReason", value: draft.blockedReason, rows: 2, placeholder: "Leave empty when work can proceed" }) })}</div>`;
+function renderCardDocumentSurface(draft: CardDraft, disabled: boolean, titleError: string): string {
+  // A malformed source draft can always be reopened and repaired in full.
+  try { parseCardDocument(draft.document || "", { draft: true }); } catch { documentView = "source"; }
+  if (documentView === "source") {
+    return renderTextArea({ id: "card-source-input", name: "document", value: draft.document ?? "# ",
+      ariaLabel: "Markdown source", rows: 18, allowDuringRefresh: true, disabled, className: "document-source" });
+  }
+  const title = renderTextArea({ id: "card-title-input", name: "title", value: draft.title, placeholder: "Card title",
+    rows: 1, ariaLabel: "Title", allowDuringRefresh: true, disabled, className: "document-title", invalid: Boolean(titleError),
+    ariaDescribedBy: titleError ? "card-title-error" : undefined });
+  return `<article class="card-document-page" aria-label="Card document"><h1>${title}</h1>${titleError ? `<p class="jk-error" id="card-title-error">${escapeHtml(titleError)}</p>` : ""}<div id="card-body-input" class="document-body markdown-preview" data-document-body></div></article>`;
 }
 
 function selectedCardFilterMessage(project: Project, card: ProjectCard | null): string {
@@ -1525,7 +1574,7 @@ function renderMoveDisclosure(project: Project, card: ProjectCard, conflict: boo
   const disabledReason = unavailableReason && !describedBy.startsWith("stale") && !describedBy.startsWith("move-conflict")
     ? `<span id="move-card-unavailable" class="move-disabled-reason">${escapeHtml(unavailableReason)}</span>`
     : "";
-  return `<div class="move-card-disclosure"><button id="move-card-trigger" class="jk-button move-card-trigger" type="button" data-action="toggle-move-panel" aria-expanded="${movePanelOpen && !unavailableReason ? "true" : "false"}" aria-controls="move-card-panel"${describedBy ? ` aria-describedby="${escapeHtml(describedBy)}"` : ""}${disabledAttribute(Boolean(unavailableReason))}>Move…</button>${disabledReason}${panel}</div>`;
+  return `<div class="move-card-disclosure"><button id="move-card-trigger" class="jk-button move-card-trigger" type="button" data-action="toggle-move-panel" aria-expanded="${movePanelOpen && !unavailableReason ? "true" : "false"}" aria-controls="move-card-panel" aria-label="Move from ${escapeHtml(currentColumn?.name || "current Column")}"${describedBy ? ` aria-describedby="${escapeHtml(describedBy)}"` : ""}${disabledAttribute(Boolean(unavailableReason))}>${escapeHtml(currentColumn?.name || "Move")} <span aria-hidden="true">▾</span></button>${disabledReason}${panel}</div>`;
 }
 
 function renderMoveConflict(project: Project, card: ProjectCard): string {
@@ -1558,53 +1607,29 @@ function renderCardInspector(project: Project): string {
   const titleError = cardFieldErrors.get("title") || "";
   const hasRetainedDraft = retainedDrafts.has(draftKey(project.id, card?.id || null));
   const status = cardStatus;
-  const draftRetentionMarkup = hasRetainedDraft && !status && !addColumnPreparing
-    ? `<p class="draft-retained-note jk-help" role="status"><strong>Draft retained</strong><span>Your unsaved Card changes are restored below and remain available until you save or explicitly revert them.</span></p>`
-    : "";
+
   const pendingCardCreate = card ? "" : renderPendingPostAction(`card:create:${project.id}`);
   const fields = cardConflict?.fields || [];
   const staleMarkup = conflict && card ? `<section class="stale-review jk-status" data-kind="warning" aria-labelledby="stale-heading"><div><h3 id="stale-heading" tabindex="-1">The stored Card changed</h3>${card.archivedAt ? `<p>This Card is archived. Your draft remains local. Restore it separately before saving.</p>${renderButton("Restore Card", "restore-selected-card")}` : fields.length ? `<p>Choose a value for each field changed in both places.</p>${fields.map(field => field === "placement" ? `<fieldset><legend>Column</legend><p>The retained destination differs from the saved Column. Text Save never moves a Card.</p>${renderButton("Use saved Column", "resolve-card-field", { data: `data-field="placement" data-choice="saved"` })}${project.columns.some(column => column.id === draft.columnId) ? renderButton("Move to retained Column", "move-retained-placement", { data: `data-column-id="${escapeHtml(draft.columnId)}"` }) : ""}</fieldset>` : `<fieldset><legend>${escapeHtml(field)}</legend><p>Draft: <span class="conflict-source">${escapeHtml(draft[field] ?? "Unset")}</span></p><p>Saved: <span class="conflict-source">${escapeHtml(card[field] ?? "Unset")}</span></p>${renderButton("Keep draft", "resolve-card-field", { data: `data-field="${field}" data-choice="local"` })}${renderButton("Use saved", "resolve-card-field", { data: `data-field="${field}" data-choice="saved"` })}</fieldset>`).join("")}` : `<p>Refresh to load the latest saved Card before continuing.</p>${renderButton("Refresh latest", "refresh-project")}`}${pendingPatches.has(`/projects/${safeId(project.id)}/cards/${safeId(card.id)}`) ? renderButton("Check original save", "retry-save") : ""}${renderButton("Revert draft", "discard-draft")}</div></section>` : "";
   const moveConflictMarkup = card ? renderMoveConflict(project, card) : "";
   const recoveryActive = conflict || Boolean(moveConflictMarkup);
-  const previewBlocked = addColumnPreparing || recoveryActive || Boolean(status && (status.tone === "error" || status.title.includes("outcome unconfirmed")));
-  if (previewBlocked) descriptionView = "write";
   const cardSelected = inspectorTab === "card" || !card;
-  const tabs = `<div class="inspector-tabs" role="tablist" aria-label="Card views"><button id="card-tab" class="inspector-tab" type="button" role="tab" data-action="show-card-tab" aria-selected="${cardSelected ? "true" : "false"}" aria-controls="card-panel" tabindex="${cardSelected ? "0" : "-1"}"${disabledAttribute()}>Card</button>${card ? `<button id="activity-tab" class="inspector-tab" type="button" role="tab" data-action="show-activity-tab" aria-selected="${cardSelected ? "false" : "true"}" aria-controls="activity-panel" tabindex="${cardSelected ? "-1" : "0"}"${disabledAttribute(recoveryActive)}>Activity</button>` : ""}</div>`;
-  const closeLabel = `Close Card and return to ${contextColumn?.name || "Column"}`;
-  const titleControl = renderTextInput({
-    id: "card-title-input",
-    allowDuringRefresh: true,
-    name: "title",
-    value: draft.title,
-    placeholder: "Card title",
-    required: true,
-    className: "surface-control card-title-control",
-    invalid: Boolean(titleError),
-    ariaDescribedBy: titleError ? "card-title-error" : undefined,
-    ariaErrorMessage: titleError ? "card-title-error" : undefined
-  });
-  const bodyControl = renderTextArea({
-    id: "card-body-input",
-    allowDuringRefresh: true,
-    name: "body",
-    value: draft.body,
-    placeholder: "Add details…",
-    rows: 12,
-    className: "surface-control card-body-control",
-    ariaLabel: "Description",
-    ariaDescribedBy: "card-description-help"
-  });
-  const descriptionMarkdown = renderCardMarkdown(draft.body);
-  const descriptionTabs = `<div class="description-view-tabs" role="tablist" aria-label="Description view" data-tablist="description"><button id="description-write-tab" class="description-view-tab" type="button" role="tab" data-action="show-description-write" aria-selected="${descriptionView === "write" ? "true" : "false"}" aria-controls="description-write-panel" tabindex="${descriptionView === "write" ? "0" : "-1"}"${disabledAttribute()}>Write</button><button id="description-preview-tab" class="description-view-tab" type="button" role="tab" data-action="show-description-preview" aria-selected="${descriptionView === "preview" ? "true" : "false"}" aria-controls="description-preview-panel" tabindex="${descriptionView === "preview" ? "0" : "-1"}"${disabledAttribute(previewBlocked)}>Preview</button></div>`;
-  const writePanel = `<div id="description-write-panel" class="description-view-panel" role="tabpanel" aria-labelledby="description-write-tab"${descriptionView === "write" ? "" : " hidden"}>${bodyControl}</div>`;
-  const previewContent = descriptionMarkdown.empty
-    ? `<p class="markdown-preview-empty">Nothing to preview.</p>`
-    : `${descriptionMarkdown.failed ? `<p class="jk-error markdown-preview-error">Preview unavailable. Showing plain text.</p>` : ""}${descriptionMarkdown.html}`;
-  const previewPanel = `<div id="description-preview-panel" class="description-view-panel markdown-preview" role="tabpanel" aria-labelledby="description-preview-tab" tabindex="0"${descriptionView === "preview" ? "" : " hidden"}>${previewContent}</div>`;
-  const descriptionEditor = `<div class="jk-field surface-field card-body-field"><div class="description-field-header"><label for="card-body-input">Description</label>${descriptionTabs}</div><p class="jk-help" id="card-description-help">Markdown supports headings, lists, links, quotes, and code. HTML and images aren’t supported.</p>${writePanel}${previewPanel}</div>`;
+  const returnTeam = typeof history.state?.returnTeam === "string" ? history.state.returnTeam : "";
+  const closeLabel = `Close Card and return to ${returnTeam ? returnTeam + " team board" : contextColumn?.name || "Column"}`;
   const createDestination = card ? "" : renderCreateDestination(project, draft);
-  const editor = `<form class="card-form surface-card-form" data-form="card" data-card-id="${escapeHtml(card?.id || "")}" novalidate><fieldset class="card-edit-fields"${card?.archivedAt ? " disabled" : ""}><div class="jk-field surface-field"><label class="jk-visually-hidden" for="card-title-input">Title</label>${titleControl}${titleError ? `<p class="jk-error" id="card-title-error">${escapeHtml(titleError)}</p>` : ""}</div><p id="card-filter-note" class="card-filter-note jk-help" role="status">${selectedCardFilterMessage(project, card)}</p>${draftRetentionMarkup}${descriptionEditor}${renderCardWorkFields(draft)}${createDestination}</fieldset>${conflict || moveConflictMarkup ? "" : card ? `<div class="inspector-actions"><button class="jk-button" data-priority="primary" type="submit"${disabledAttribute(Boolean(card.archivedAt))}>Save</button>${renderButton("Revert", "discard-draft")}${renderButton("Copy Card link", "copy-card-link")}${renderButton("Archive", "archive-card", { priority: "risk", data: `data-card-id="${escapeHtml(card.id)}"` })}</div>` : `<div class="inspector-actions"><button class="jk-button" data-priority="primary" type="submit"${disabledAttribute()}>${mutationKind === "card" ? "Creating…" : "Create Card"}</button>${renderButton("Discard", "discard-draft")}</div>`}</form>`;
-  const cardPanel = `<div id="card-panel" class="inspector-panel" role="tabpanel" aria-labelledby="card-tab">${status ? `<div class="card-status">${renderStatus(status, "card-status")}</div>` : renderStatus(null, "card-status")}${staleMarkup}${moveConflictMarkup}${pendingCardCreate}${editor}${card && !card.archivedAt ? renderComments(card) : ""}</div>`;
+  const disabled = Boolean(card?.archivedAt) || (mutationInFlight && mutationKind !== "refresh");
+  const finding = !conflict && cardFieldErrors.get("contract");
+  const findingAction = finding ? renderButton(finding === "acceptance_checks" ? "Add acceptance check" : "Edit Markdown source", "edit-contract-finding") : "";
+  const editor = `<form id="card-document-form" class="card-form document-form" data-form="card" data-card-id="${escapeHtml(card?.id || "")}" novalidate>${renderCardDocumentSurface(draft,disabled,titleError)}</form>`;
+  const draftNote = `<span class="document-draft-state"${hasRetainedDraft && !status && !conflict ? "" : " hidden"}>Local draft</span>`;
+  const panelStatus = status ? `<div class="card-status">${renderStatus(status, "card-status")}${findingAction}</div>` : renderStatus(null, "card-status");
+  const filtered = selectedCardFilterMessage(project,card);
+  const cardPanel = `<div id="card-panel" class="inspector-panel">${filtered ? `<p class="quiet">${escapeHtml(filtered)}</p>` : ""}${panelStatus}${staleMarkup}${moveConflictMarkup}${pendingCardCreate}${editor}${card && !card.archivedAt ? renderComments(card) : ""}</div>`;
+  const menu = `<details class="document-menu"${mutationInFlight ? " inert" : ""}><summary aria-label="Card actions" title="Card actions"${mutationInFlight ? ' aria-disabled="true"' : ""}>•••</summary><div class="menu-panel">${renderButton("Edit Markdown source", "edit-markdown-source")}${card ? renderButton("Revert", "discard-draft") : renderButton("Discard", "discard-draft")}${card ? renderButton("Activity", "show-activity-tab", {disabled:recoveryActive}) + renderButton("Copy Card link", "copy-card-link") + (card.archivedAt ? "" : renderButton(card.blocked ? "Unblock" : "Block", "set-card-blocked", {disabled:recoveryActive}) + renderButton("Archive", "archive-card", { priority: "risk", disabled:recoveryActive, data: `data-card-id="${escapeHtml(card.id)}"` })) : ""}</div></details>`;
+  const writing = mutationKind === "card";
+  const saveLabel = card ? (writing ? "Saving…" : "Save") : (writing ? "Creating…" : "Create Card");
+  const save = cardSelected && !conflict && !moveConflictMarkup ? `<button type="submit" form="card-document-form" class="jk-button" data-priority="primary"${disabledAttribute(Boolean(card?.archivedAt))}>${saveLabel}</button>` : "";
+
   const preparingStatus = addColumnPreparing && cardOnlyQuery.matches
     ? `<div class="card-status inspector-preparing-status">${renderStatus(ADD_COLUMN_PREPARING_STATUS, "add-column-preparing-status")}</div>`
     : "";
@@ -1615,8 +1640,11 @@ function renderCardInspector(project: Project): string {
   const refreshRetry = refreshFailed
     ? `<button class="jk-button inspector-refresh-retry" type="button" data-action="refresh-project" aria-label="Retry refresh" title="Refresh failed. Retry refresh" aria-describedby="inspector-refresh-status"${disabledAttribute()}>Retry</button>`
     : "";
-  const toolbarActions = `<div class="inspector-toolbar-actions">${refreshRetry}${card ? renderMoveDisclosure(project, card, conflict) : ""}<button class="close-button inspector-close" type="button" data-action="close-card" aria-label="${escapeHtml(closeLabel)}"${disabledAttribute()}><span aria-hidden="true">×</span></button></div>`;
-  return `<aside class="card-inspector jk-panel" aria-labelledby="card-tab"><div class="inspector-content"><header class="inspector-toolbar" data-refresh-failed="${refreshFailed ? "true" : "false"}">${tabs}${toolbarActions}</header>${refreshStatus}${preparingStatus}${cardSelected ? cardPanel : card ? renderActivity(card) : cardPanel}</div></aside>`;
+  const back = documentView === "source" || !cardSelected
+    ? renderButton("Document", "edit-rendered-document") : "";
+  const boardBack = `<button type="button" class="document-back" data-action="close-card" aria-label="${escapeHtml(closeLabel)}"${disabledAttribute()}>← <span>${escapeHtml(returnTeam ? returnTeam + " team board" : "Board")}</span></button>`;
+  const toolbarActions = `<div class="inspector-toolbar-actions">${refreshRetry}${draftNote}${save}${menu}</div>`;
+  return `<aside class="card-inspector jk-panel" aria-label="Card detail"><div class="inspector-content"><header class="inspector-toolbar document-toolbar" data-refresh-failed="${refreshFailed}"><div class="document-navigation">${boardBack}${back}${card ? renderMoveDisclosure(project,card,conflict) : createDestination}</div>${toolbarActions}</header>${refreshStatus}${preparingStatus}${cardSelected ? cardPanel : card ? renderActivity(card) : cardPanel}</div></aside>`;
 }
 
 function renderRecovery(): string {
@@ -1628,6 +1656,8 @@ function syncRecoveryNotice(): void {
   if (!session) return;
   const panel = root.querySelector("#local-recovery");
   if (panel) panel.outerHTML = renderRecovery();
+  const cue = root.querySelector<HTMLElement>(".document-draft-state");
+  if (cue && activeProject) cue.hidden = Boolean(cardConflict || cardStatus || !retainedDrafts.has(draftKey(activeProject.id,selectedCardId)));
 }
 async function readBackPendingPatch(path: string): Promise<void> {
   const operation = pendingPatches.get(path);
@@ -1645,7 +1675,7 @@ async function readBackPendingPatch(path: string): Promise<void> {
       pendingPatches.set(path, { ...operation, response: cardId ? { card: latest, projectRevision: latestProject.revision } : { project: latestProject }, evidence: "observed" });
       if (cardId && patchIntentKind(operation.body) === "card-text") {
         const key = draftKey(projectId, cardId), local = retainedDrafts.get(key);
-        if (local && cardTextFields.every(field => objectValue(local)[field] === operation.body[field])) retainedDrafts.delete(key);
+        if (local && matchesSubmission(local, operation.body)) retainedDrafts.delete(key);
       }
       completePatch(path);
     } else {
@@ -1664,10 +1694,17 @@ async function readBackPendingPatch(path: string): Promise<void> {
 
 async function resolveCardField(field: string, choice: string): Promise<void> {
   const project = activeProject; const card = project?.cards.find(item => item.id === selectedCardId);
-  if (!project || !card || (!cardTextFields.includes(field as CardTextField) && field !== "placement")) return;
+  if (!project || !card || (!cardTextFields.includes(field as CardTextField) && field !== "placement" && field !== "document")) return;
   const key = draftKey(project.id, card.id); const draft = retainedDrafts.get(key);
   if (!draft) return;
   if (field === "placement") { retainedDrafts.set(key, { ...draft, columnId: card.columnId, position: card.position, baseColumnId: card.columnId, basePosition: card.position }); cardConflict = null; retainedDrafts.set(key, mergeCardDraft(retainedDrafts.get(key)!, card)); render(); return; }
+  if (field === "document") {
+    const upgraded = upgradeCardDraft(draft,card);
+    const alternatives = mergeDocument(upgraded.baseDocument!,upgraded.conflictLocal ?? upgraded.document!,card.document);
+    const next = projectDocument({ ...upgraded, baseDocument: card.document, conflictLocal: undefined }, choice === "saved" ? alternatives.saved : alternatives.draft);
+    retainedDrafts.set(key,mergeCardDraft(next,card));
+    cardStatus = null; pendingFocusId = "card-title-input"; render(); return;
+  }
   const name = field as CardTextField;
   const baseKey = `base${name[0].toUpperCase()}${name.slice(1)}`;
   const next = { ...draft, [baseKey]: card[name], ...(choice === "saved" ? { [name]: card[name] } : {}) };
@@ -1772,7 +1809,7 @@ function closeActivityFeed(): void {
 
 function renderWorkspace(): string {
   const project = activeProject;
-  const cardOpen = Boolean(!activityFeed && project && !addColumnDraft && !projectEditorMode && (selectedCardId || creatingCard));
+  const cardOpen = Boolean(!activityFeed && !teamView && project && !addColumnDraft && !projectEditorMode && (selectedCardId || creatingCard));
   const content = objectLinkStatus
       ? `<section class="jk-panel object-link-status" aria-labelledby="object-link-title"><h1 id="object-link-title" tabindex="-1">${escapeHtml(objectLinkStatus.title)}</h1><p>${escapeHtml(objectLinkStatus.message)}</p>${renderButton("Back to board", "leave-object-link", { priority: "primary" })}${renderButton("Retry link", "retry-object-link")}</section>`
       : projectEditorMode
@@ -1782,7 +1819,7 @@ function renderWorkspace(): string {
         : project
           ? `${renderBoardPane(project)}${cardOpen ? renderCardInspector(project) : ""}`
           : renderEmptyWorkspace();
-  return `<a class="skip-link" href="#main-content">Skip to workspace</a><div class="workspace" data-card-open="${cardOpen ? "true" : "false"}" data-workspace-locked="${workspaceLocked() ? "true" : "false"}">${renderHeader()}${renderRecovery()}${renderProjectReceipt()}<main id="main-content" class="workbench" tabindex="-1">${agentPanelOpen ? renderAgentConnections() : activityFeed ? renderActivityFeed() : content}</main></div>`;
+  return `<a class="skip-link" href="#main-content">Skip to workspace</a><div class="workspace" data-card-open="${cardOpen ? "true" : "false"}" data-workspace-locked="${workspaceLocked() ? "true" : "false"}">${renderHeader()}${renderRecovery()}${renderProjectReceipt()}<main id="main-content" class="workbench" tabindex="-1">${agentPanelOpen ? renderAgentConnections() : activityFeed ? renderActivityFeed() : teamView ? renderTeamView(teamView, escapeHtml) : content}</main></div>`;
 }
 
 function currentUiState(): string {
@@ -1848,6 +1885,7 @@ function restorePendingContext(): void {
   pendingFocusRestore = null;
   pendingScrollRestore = null;
   let target = focusId ? document.getElementById(focusId) : focusTarget ? findFocusTarget(focusTarget) : null;
+  if (!target && focusId === "card-title-input") target = document.getElementById("card-source-input");
   if (!target && focusTarget?.action === "open-card" && activeProject) {
     const card = activeProject.cards.find((candidate) => candidate.id === focusTarget.cardId);
     const heading = document.getElementById(`column-${safeId(card?.columnId || selectedMobileColumn(activeProject))}`);
@@ -1942,7 +1980,18 @@ function render(preserveEditingPosition = projectLoading): void {
     pendingElementScrollRestore = [];
     pendingFocusViewportRestore = null;
   }
+  detachDocumentEditor();
   root.innerHTML = publicWebsite ? renderPublicWebsite(content, rootUrl, utilities) : content;
+  const bodyHost = root.querySelector<HTMLElement>("[data-document-body]");
+  if (bodyHost && activeProject && session) {
+    const card = activeProject.cards.find(item => item.id === selectedCardId) || null;
+    const form = bodyHost.closest<HTMLFormElement>("form")!;
+    const draft = currentCardDraft(activeProject,card);
+    const editingKey = JSON.stringify([session.ownerId,session.workspace?.id,activeProject.id,card?.id || "new"]);
+    mountDocumentEditor(bodyHost,editingKey,draft.body,Boolean(card?.archivedAt) || (mutationInFlight && mutationKind !== "refresh"), () => {
+      captureCardDraft(form); syncRecoveryNotice();
+    });
+  }
   syncPublicWebsiteMenu();
   syncObjectLocation();
   restoreDescriptionSelection();
@@ -1959,10 +2008,6 @@ function formValue(data: FormData, name: string): string {
 
 function cleanValue(value: string): string {
   return value.trim();
-}
-
-function cardBodyValue(value: string): string {
-  return value.replace(/\r\n?/g, "\n");
 }
 
 function captureProjectDraft(form: HTMLFormElement): void {
@@ -1983,21 +2028,12 @@ function captureAddColumnDraft(form: HTMLFormElement): void {
 }
 
 function sameDraft(left: CardDraft, right: CardDraft): boolean {
-  return cleanValue(left.title) === cleanValue(right.title)
-    && cardBodyValue(left.body) === cardBodyValue(right.body)
-    && left.columnId === right.columnId
-    && sameCardFields(left, right);
+  return left.document === right.document && left.columnId === right.columnId;
 }
 
-function sameCardFields(left: CardFields, right: CardFields): boolean {
-  return left.nextActor === right.nextActor
-    && cleanValue(left.nextAction) === cleanValue(right.nextAction)
-    && left.priority === right.priority
-    && cleanValue(left.blockedReason) === cleanValue(right.blockedReason);
-}
-
-function cardFieldsPayload(draft: CardDraft): CardFields {
-  return { nextActor: draft.nextActor, nextAction: cleanValue(draft.nextAction), priority: draft.priority, blockedReason: cleanValue(draft.blockedReason) };
+function matchesSubmission(draft: CardDraft, body: Record<string, unknown>): boolean {
+  return typeof body.document === "string" ? draft.document === body.document
+    : cardTextFields.every(field => !(field in body) || body[field] === draft[field]);
 }
 
 function sameRevision(left: Revision | null, right: Revision | null): boolean {
@@ -2005,26 +2041,29 @@ function sameRevision(left: Revision | null, right: Revision | null): boolean {
 }
 
 function mergeCardDraft(draft: CardDraft, card: ProjectCard): CardDraft {
-  const base = { title: draft.baseTitle, body: draft.baseBody, nextActor: draft.baseNextActor, nextAction: draft.baseNextAction, priority: draft.basePriority, blockedReason: draft.baseBlockedReason, columnId: draft.baseColumnId, position: draft.basePosition ?? card.position };
-  const merged = reconcileCardValues(base, { ...draft, position: draft.position ?? base.position }, card);
-  const next = { ...rebaseDraft(draft, card), ...Object.fromEntries([...cardTextFields, "columnId", "position"].map(field => [field, objectValue(merged.value)[field]])) } as CardDraft;
-  // Conflicting base values remain intact until each field has an explicit choice.
-  for (const field of merged.conflicts) {
-    if (field === "placement") { next.baseColumnId = draft.baseColumnId; next.basePosition = draft.basePosition; continue; }
-    const baseKey = `base${field[0].toUpperCase()}${field.slice(1)}` as keyof CardDraft;
-    Object.assign(next, { [baseKey]: draft[baseKey] });
-  }
-  if (card.archivedAt || merged.conflicts.length) cardConflict = { projectId: draft.projectId, cardId: card.id, latestLoaded: true, fields: merged.conflicts };
+  draft = upgradeCardDraft(draft,card);
+  const merged = mergeDocument(draft.baseDocument!,draft.conflictLocal ?? draft.document!,card.document);
+  const placementConflict = draft.columnId !== draft.baseColumnId && draft.columnId !== card.columnId;
+  const fields: Array<"document" | "placement"> = [];
+  if (merged.conflict) fields.push("document");
+  if (placementConflict) fields.push("placement");
+  const next = projectDocument(rebaseDraft(draft,card), merged.draft);
+  if (merged.conflict) { next.conflictLocal = draft.conflictLocal ?? draft.document; next.baseDocument = draft.baseDocument; }
+  else delete next.conflictLocal;
+  if (placementConflict) { next.baseColumnId = draft.baseColumnId; next.basePosition = draft.basePosition; }
+  else { next.columnId = card.columnId; next.position = card.position; }
+  if (card.archivedAt || fields.length) cardConflict = { projectId: draft.projectId, cardId: card.id, latestLoaded: true, fields };
   else if (cardConflict?.cardId === card.id) cardConflict = null;
   return next;
 }
 function storedCardMatchesDraftBase(card: ProjectCard, draft: CardDraft): boolean {
-  return cardTextFields.every(field => card[field] === draft[`base${field[0].toUpperCase()}${field.slice(1)}` as keyof CardDraft]) && card.archivedAt === draft.baseArchivedAt;
+  return upgradeCardDraft(draft,card).baseDocument === card.document && card.archivedAt === draft.baseArchivedAt;
 }
 
 function rebaseDraft(draft: CardDraft, card: ProjectCard): CardDraft {
   return {
     ...draft,
+    baseDocument: card.document,
     basePosition: card.position,
     baseVersion: card.version,
     baseTitle: card.title,
@@ -2045,28 +2084,23 @@ function captureCardDraft(form: HTMLFormElement): CardDraft | null {
   const card = cardId ? project.cards.find((candidate) => candidate.id === cardId) || null : null;
   const key = draftKey(project.id, cardId);
   if ((mutationInFlight && mutationKind !== "refresh") || card?.archivedAt) return retainedDrafts.get(key) || storedCardDraft(project, card);
-  const data = formData(form);
-  const existing = retainedDrafts.get(key);
-  const base = existing || storedCardDraft(project, card);
-  const draft: CardDraft = {
-    projectId: project.id,
-    cardId,
-    title: formValue(data, "title"),
-    body: formValue(data, "body"),
-    ...normalizeCardFields({ nextActor: formValue(data, "nextActor"), nextAction: formValue(data, "nextAction"), priority: formValue(data, "priority"), blockedReason: formValue(data, "blockedReason") }),
-    columnId: formValue(data, "columnId") || base.columnId,
-    position: base.position,
-    basePosition: base.basePosition,
-    baseVersion: base.baseVersion,
-    baseTitle: base.baseTitle,
-    baseBody: base.baseBody,
-    baseColumnId: base.baseColumnId,
-    baseArchivedAt: base.baseArchivedAt,
-    baseNextActor: base.baseNextActor,
-    baseNextAction: base.baseNextAction,
-    basePriority: base.basePriority,
-    baseBlockedReason: base.baseBlockedReason
-  };
+  const base = currentCardDraft(project, card);
+  const sourceInput = form.querySelector<HTMLTextAreaElement>("#card-source-input");
+  const titleInput = form.querySelector<HTMLTextAreaElement>("#card-title-input");
+  let source = base.document!;
+  if (sourceInput) source = applyTextareaEdit(source, sourceInput.value);
+  else if (titleInput) {
+    const body = currentEditorBody() ?? base.body;
+    const changes: {title?: string;body?: string} = {};
+    const title = applyTextareaEdit(base.title, titleInput.value);
+    if (title !== base.title) changes.title = title;
+    if (body !== base.body) changes.body = body;
+    if (Object.keys(changes).length) source = updateCardDocument(source,changes);
+  } else return base;
+  const draft = projectDocument(base,source);
+  if (base.conflictLocal !== undefined && source !== base.document) draft.conflictLocal = source;
+  draft.columnId = root.querySelector<HTMLSelectElement>("#card-create-column")?.value || base.columnId;
+
   if (sameDraft(draft, storedCardDraft(project, card))) retainedDrafts.delete(key);
   else retainedDrafts.set(key, draft);
   return draft;
@@ -2077,6 +2111,7 @@ function safeSessionRemove(key: string): void {
 }
 
 function clearPrivateState(notice: AuthNotice | null): void {
+  teamView = null;
   sessionEpoch++;
   projectLoading = false;
   objectNavigationRequest++;
@@ -2877,6 +2912,11 @@ function openNewCard(columnId: string, trigger: HTMLElement): void {
 }
 
 function closeCard(): void {
+  if (typeof window.history.state?.returnTeam === "string" && selectedCardId) {
+    captureVisibleDrafts();
+    window.history.back();
+    return;
+  }
   linkedCommentId = null;
   const project = activeProject;
   if (!project) return;
@@ -2902,16 +2942,21 @@ function closeCard(): void {
 
 function validateCardDraft(draft: CardDraft): boolean {
   cardFieldErrors.clear();
-  if (!cleanValue(draft.title)) cardFieldErrors.set("title", "Enter a Card title before saving.");
-  if (!cardFieldErrors.size) return true;
-  descriptionView = "write";
-  pendingFocusId = "card-title-input";
-  cardStatus = { tone: "error", title: "Card needs attention", message: "Correct the marked fields before saving." };
-  render();
-  return false;
+  try {
+    parseCardDocument(draft.document ?? "");
+    return true;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Enter a Card title before saving.";
+    if (!draft.title && documentView === "rendered") cardFieldErrors.set("title","Enter a Card title before saving.");
+    else { documentView = "source"; cardStatus = { tone:"error", title:"Check the document", message }; }
+    pendingFocusId = documentView === "source" ? "card-source-input" : "card-title-input";
+    render();
+    return false;
+  }
 }
 
 async function retainVisibleDrafts(): Promise<void> { captureVisibleDrafts(); }
+
 function captureVisibleDrafts(): void {
   if (mutationInFlight && mutationKind !== "refresh") return;
   const card = root.querySelector<HTMLFormElement>("form[data-form='card']");
@@ -2927,15 +2972,96 @@ function captureVisibleDrafts(): void {
   }
 }
 
-function showDescriptionView(nextView: DescriptionView): void {
-  const previewUnavailable = Boolean(cardConflict || moveConflict || (cardStatus && (cardStatus.tone === "error" || cardStatus.title.includes("outcome unconfirmed"))));
-  if (nextView === "preview" && previewUnavailable) return;
-  if (descriptionView === "write") captureDescriptionSelection();
-  const form = document.querySelector<HTMLFormElement>("form[data-form='card']");
-  if (form) captureCardDraft(form);
-  descriptionView = nextView;
-  pendingFocusId = nextView === "preview" ? "description-preview-tab" : "description-write-tab";
+function showDocumentView(next: DocumentView): void {
+  captureVisibleDrafts();
+  if (next === "rendered" && activeProject) {
+    const card = activeProject.cards.find(c => c.id === selectedCardId) || null;
+    try { parseCardDocument(currentCardDraft(activeProject,card).document ?? "", { draft: true }); }
+    catch (error) { cardStatus={tone:"error",title:"Check the document",message: error instanceof Error ? error.message : "Check the Markdown header."}; render(); return; }
+  }
+  inspectorTab = "card";
+  documentView = next;
+  pendingFocusId = next === "source" ? "card-source-input" : "card-title-input";
   render();
+}
+
+function editContractFinding(): void {
+  const project = activeProject;
+  if (!project) return;
+  const card = project.cards.find(c => c.id === selectedCardId) || null;
+  const finding = cardFieldErrors.get("contract");
+  captureVisibleDrafts();
+  const draft = currentCardDraft(project,card);
+  if (finding === "acceptance_checks") {
+    const title = "## Acceptance checks";
+    // Insert at the end of the actual section, or create it. A quoted/fenced
+    // example is ordinary prose, so always offer source editing as well.
+    const tokens = documentBlockTokens(draft.body);
+    const lines = draft.body.match(/[^\n]*\n|[^\n]+$/g) || [];
+    const heading = tokens.findIndex((t,i) => t.level === 0 && t.type === "heading_open" && t.tag === "h2" && tokens[i+1]?.content.trim() === "Acceptance checks");
+    const next = heading === -1 ? undefined : tokens.slice(heading+3).find(t => t.level === 0 && t.type === "heading_open" && ["h1","h2"].includes(t.tag));
+    const at = next?.map ? lines.slice(0,next.map[0]).join("").length : draft.body.length;
+    const before = draft.body.slice(0,at);
+    const addition = (before.endsWith("\n\n") || !before ? "" : before.endsWith("\n") ? "\n" : "\n\n") +
+      (heading === -1 ? title + "\n\n" : "") + "- ";
+    const body = before + addition + (at < draft.body.length ? "\n\n" + draft.body.slice(at) : "");
+    const source = updateCardDocument(draft.document!,{body});
+    retainedDrafts.set(draftKey(project.id,card?.id || null),projectDocument(draft,source));
+    documentView = "rendered";
+    inspectorTab = "card";
+    cardStatus = null;
+    cardFieldErrors.clear();
+    pendingFocusId = "card-body-input";
+    render();
+    focusBodyList("Acceptance checks");
+    return;
+  }
+  documentView = "source"; inspectorTab = "card"; pendingFocusId = "card-source-input";
+  const doc = draft.document!;
+  if (finding === "next_action") {
+    // Generate the source span through the shared encoder so YAML flow maps,
+    // multiline values and unknown keys remain intact.
+    const marker = "enter next action here";
+    let source = updateCardDocument(doc,{nextAction:marker});
+    const parsed = parseCardDocument(source,{draft:true});
+    const span = parsed.frontmatter?.fields.nextAction;
+    if (span) {
+      const offset = source.indexOf(marker,span.start);
+      if (offset >= span.start && offset < span.end) {
+        source = source.slice(0,offset) + source.slice(offset + marker.length);
+        descriptionSelection = {start:offset,end:offset,direction:"none"};
+      }
+    }
+    retainedDrafts.set(draftKey(project.id,card?.id || null),projectDocument(draft,source));
+  }
+  cardStatus = null; cardFieldErrors.clear(); render();
+}
+
+async function setCardBlocked(): Promise<void> {
+  const project = activeProject;
+  const card = project?.cards.find(item => item.id === selectedCardId);
+  if (!project || !card || card.archivedAt) return;
+  captureVisibleDrafts();
+  const path = `/projects/${safeId(project.id)}/cards/${safeId(card.id)}`;
+  const blocked = !card.blocked;
+  setWorkspaceMutationsDisabled(true,"card"); render();
+  try {
+    const response = await api(path,{method:"PATCH",revision:card.version,body:{blocked}});
+    applyCardMutationResponse(project.id,response);
+    completePatch(path);
+    const warning = await refreshCommittedProject(project.id);
+    if (session) {
+      if (warning) cardStatus = {tone:"warning",title:"Card updated; refresh needed",message:warning};
+      else {
+        cardStatus = null;
+        showConfirmation(observedWrite ? "Saved state observed" : blocked ? "Card blocked" : "Card unblocked", card.title);
+      }
+    }
+  } catch (error) {
+    if (handlePrivateError(error)) return;
+    if (error instanceof ApiError && [409,412].includes(error.status)) await loadProject(project.id);
+    cardStatus = {tone:"error",title:"Check the card state",message:error instanceof Error ? error.message : "Refresh before retrying."};
+  } finally { setWorkspaceMutationsDisabled(false); render(); }
 }
 
 function toggleMovePanel(): void {
@@ -2985,6 +3111,7 @@ async function moveCard(destinationColumnId: string, explicitRetry = false): Pro
   const retryingConflict = Boolean(moveConflict);
   moveDestinationId = destination.id;
   if (!retryingConflict) movePanelOpen = true;
+  captureVisibleDrafts();
   setWorkspaceMutationsDisabled(true, "move");
   cardStatus = { tone: "neutral", title: "Preparing move", message: `Your text draft stays local while ${card.title} moves to ${destination.name}.` };
   pendingFocusId = "card-status";
@@ -3050,6 +3177,12 @@ async function moveCard(destinationColumnId: string, explicitRetry = false): Pro
     }
   } catch (error) {
     if (handlePrivateError(error)) return;
+    if (error instanceof ApiError && error.status === 422 && error.findings.length) {
+      cardFieldErrors.set("contract",error.findings[0].field);
+      cardStatus = {tone:"warning",title:`Before moving to ${destination.name}`, message:error.findings.map(finding => finding.message).join(" ")};
+      movePanelOpen = false; pendingFocusId = "card-status";
+      return;
+    }
     if (error instanceof ApiError && (error.status === 409 || error.status === 412)) {
       let latestLoaded = false;
       try {
@@ -3140,11 +3273,7 @@ async function saveCard(form: HTMLFormElement | null, explicitRetry = false): Pr
       if (!originalPatch && sameDraft(draft, storedCardDraft(latest, card))) {
         retainedDrafts.delete(key); cardStatus = null; showConfirmation("No unsaved changes", "The fields already match the latest saved Card."); return;
       }
-      const body: Record<string, unknown> = {
-        title: cleanValue(draft.title),
-        body: cardBodyValue(draft.body),
-        ...cardFieldsPayload(draft)
-      };
+      const body = { document: draft.document! };
 
       submittedFields = originalPatch?.body || body;
       const response = await api(`/projects/${safeId(project.id)}/cards/${safeId(card.id)}`, {
@@ -3155,7 +3284,7 @@ async function saveCard(form: HTMLFormElement | null, explicitRetry = false): Pr
       storedCard = applyCardMutationResponse(project.id, response);
       if (!observedWrite) recordBrowserActivity(project, `Updated ${storedCard.title}.`, storedCard.id);
     } else {
-      const body = { title: cleanValue(draft.title), body: cardBodyValue(draft.body), columnId: draft.columnId, ...cardFieldsPayload(draft) };
+      const body = { document: draft.document!, columnId: draft.columnId };
       const idempotencyScope = `card:create:${project.id}`;
       const requestKey = idempotencyKeyFor(idempotencyScope, body);
       submittedFields = JSON.parse(pendingIdempotencyKeys.get(idempotencyScope)!.fingerprint);
@@ -3168,7 +3297,7 @@ async function saveCard(form: HTMLFormElement | null, explicitRetry = false): Pr
       recordBrowserActivity(project, `Created card ${storedCard.title}.`, storedCard.id);
     }
     retainedDrafts.delete(key);
-    const laterChanges = cardTextFields.some(field => objectValue(draft)[field] !== submittedFields[field]);
+    const laterChanges = !matchesSubmission(draft,submittedFields);
     if (laterChanges) retainedDrafts.set(draftKey(project.id, storedCard.id), { ...rebaseDraft(draft, storedCard), cardId: storedCard.id, columnId: storedCard.columnId, position: storedCard.position });
     if (!card) clearIdempotencyKey(`card:create:${project.id}`);
     if (card) completePatch(`/projects/${safeId(project.id)}/cards/${safeId(card.id)}`);
@@ -3193,7 +3322,7 @@ async function saveCard(form: HTMLFormElement | null, explicitRetry = false): Pr
     }
   } catch (error) {
     if (handlePrivateError(error)) return;
-    descriptionView = "write";
+    if (error instanceof ApiError && error.status === 422) cardFieldErrors.set("contract", error.findings[0]?.field || "document");
     if (!card) {
       const idempotencyScope = `card:create:${project.id}`;
       if (!outcomeIsUnconfirmed(error)) clearIdempotencyKey(idempotencyScope);
@@ -3238,7 +3367,8 @@ async function discardDraft(): Promise<void> {
   if (selectedCardId) await loadProject(project.id);
   retainedDrafts.delete(key);
   cardConflict = null; cardFieldErrors.clear(); cardStatus = null;
-  showConfirmation("Draft reverted", "The fields show the latest saved Card.");
+  documentView = "rendered";
+  showConfirmation("Draft reverted", "The latest saved document is open.");
   pendingFocusId = "card-title-input";
   render();
 }
@@ -3410,6 +3540,7 @@ async function refreshProject(trigger?: HTMLElement): Promise<void> {
   projectStatus = { tone: "neutral", title: "Refreshing Project", message: "Loading the latest stored state without discarding valid Card context." };
   render();
   try {
+    const wasConflicted = Boolean(cardConflict);
     let applied = false;
     await loadProjects(project.id, () => {
       if (!currentContext()) return false;
@@ -3417,6 +3548,7 @@ async function refreshProject(trigger?: HTMLElement): Promise<void> {
       applied = true;
     });
     if (!applied) return;
+    if (!wasConflicted && cardConflict) pendingFocusId = "stale-heading";
     projectStatus = null;
     let refreshConfirmation = {
       title: "Refresh complete",
@@ -3488,6 +3620,40 @@ async function switchProject(projectId: string): Promise<void> {
   }
 }
 
+async function refreshTeam(): Promise<void> {
+  const view = teamView;
+  if (!view || view.loading) return;
+  const epoch = sessionEpoch;
+  view.loading = true;
+  view.error = "";
+  render();
+  try {
+    await readTeam(view, api);
+  } catch (error) {
+    if (teamView !== view || sessionEpoch !== epoch || handlePrivateError(error)) return;
+    view.error = error instanceof Error ? error.message : "Could not load the team board.";
+  } finally {
+    if (teamView === view && sessionEpoch === epoch) {
+      view.loading = false;
+      render();
+    }
+  }
+}
+
+async function visitTeamPath(path: string, returnTeam?: string): Promise<void> {
+  if (workspaceLocked()) return;
+  captureVisibleDrafts();
+  if (recoveryStore.failure) { render(); return; }
+  workspaceMenuOpen = false;
+  accountPanelOpen = false;
+  projectActionsOpen = false;
+  if (returnTeam) {
+    window.history.replaceState({ ...window.history.state, focusTeamCardPath: path }, "");
+  }
+  window.history.pushState(returnTeam ? { returnTeam } : null, "", path);
+  await applyObjectLocation();
+}
+
 function handlePrivateError(error: unknown): boolean {
   if (!(error instanceof ApiError) || error.status !== 401) return false;
   clearPrivateState({ kind: "session-expired", title: "Your session ended", message: "Private Project and Card data left the screen. Sign in again to continue." });
@@ -3500,6 +3666,9 @@ function handlePrivateError(error: unknown): boolean {
 async function handleAction(button: HTMLElement): Promise<void> {
   const action = button.dataset.action || "";
   if (mutationInFlight && mutationKind === "refresh") return;
+  if (action === "show-team-boards") return visitTeamPath(teamPath(""));
+  if (action === "refresh-team-board") return refreshTeam();
+  if (action === "leave-team-board") return visitTeamPath(objectPath(activeProject ? { projectId: activeProject.id } : {}));
   if (action === "retry-object-link") return applyObjectLocation();
   if (action === "leave-object-link") {
     objectLinkStatus = null;
@@ -3594,10 +3763,11 @@ async function handleAction(button: HTMLElement): Promise<void> {
   if (action === "remove-passkey") return changeAccessSetting(`/passkeys/${safeId(button.dataset.passkeyId || "")}`, "DELETE");
   if (action === "end-session") return changeAccessSetting(`/sessions/${safeId(button.dataset.sessionId || "")}`, "DELETE");
   if (action === "replace-recovery-code") return changeAccessSetting("/recovery-code", "POST");
-  if (action === "show-description-write" || action === "show-description-preview") {
-    showDescriptionView(action === "show-description-preview" ? "preview" : "write");
+  if (action === "edit-markdown-source" || action === "edit-rendered-document") {
+    if (!mutationInFlight) showDocumentView(action === "edit-markdown-source" ? "source" : "rendered");
     return;
   }
+
   if (mutationInFlight) return;
   if (projectEditorMode && !button.closest("#project-editor")) return;
   if (addColumnDraft && !button.closest("#add-column-editor")) return;
@@ -3663,14 +3833,16 @@ async function handleAction(button: HTMLElement): Promise<void> {
     render();
     return;
   }
-  if (action === "show-card-tab" || action === "show-activity-tab") {
+  if (action === "show-activity-tab") {
     captureVisibleDrafts();
-    if (action === "show-activity-tab" && (cardConflict || moveConflict)) return;
-    inspectorTab = action === "show-activity-tab" ? "activity" : "card";
-    pendingFocusId = inspectorTab === "activity" ? "activity-tab" : "card-tab";
+    if (cardConflict || moveConflict) return;
+    inspectorTab = "activity";
+    pendingFocusId = "activity-panel";
     render();
     return;
   }
+  if (action === "set-card-blocked") return setCardBlocked();
+  if (action === "edit-contract-finding") return editContractFinding();
   if (action === "toggle-move-panel") return toggleMovePanel();
   if (action === "cancel-move") return cancelMove();
   if (action === "move-card") return moveCard(button.dataset.columnId || "");
@@ -3702,6 +3874,14 @@ async function handleAction(button: HTMLElement): Promise<void> {
 
 root.addEventListener("click", (event) => {
   const target = event.target as HTMLElement;
+  const cardMenu = root.querySelector<HTMLDetailsElement>(".document-menu[open]");
+  if (cardMenu && !cardMenu.contains(target)) cardMenu.open = false;
+  const link = target.closest<HTMLAnchorElement>("a[data-team-navigation]");
+  if (link && teamView && event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+    event.preventDefault();
+    void visitTeamPath(link.pathname + link.search, teamView.team);
+    return;
+  }
   const action = target.closest<HTMLElement>("[data-action]");
   if (!action) {
     if ((accountPanelOpen || projectActionsOpen || workspaceMenuOpen) && !target.closest(".menu-panel")) {
@@ -3724,7 +3904,7 @@ root.addEventListener("click", (event) => {
 root.addEventListener("input", (event) => {
   const target = event.target as HTMLElement;
   const form = target.closest<HTMLFormElement>("form");
-  if (!form || mutationInFlight && mutationKind !== "refresh") return;
+  if (!form || target.closest("[data-document-body]") || mutationInFlight && mutationKind !== "refresh") return;
   if (form.dataset.form === "workspace") {
     const data = formData(form);
     workspaceDraft = { name: formValue(data, "name"), slug: formValue(data, "slug") };
@@ -3748,15 +3928,17 @@ root.addEventListener("input", (event) => {
 
 root.addEventListener("focusout", (event) => {
   const target = event.target as HTMLElement;
-  if (!["card-title-input", "card-body-input", "card-next-action", "card-blocked-reason"].includes(target.id)) return;
-  if (target.id === "card-body-input") captureDescriptionSelection();
+  if (!["card-title-input", "card-source-input"].includes(target.id)) return;
+  if (target.id === "card-source-input") captureDescriptionSelection();
   const form = target.closest<HTMLFormElement>("form[data-form='card']");
   if (form) captureCardDraft(form);
 });
 
 root.addEventListener("change", (event) => {
   const target = event.target as HTMLSelectElement;
-  const cardForm = target.closest<HTMLFormElement>("form[data-form='card']");
+  const cardForm = target.id === "card-create-column"
+    ? root.querySelector<HTMLFormElement>("#card-document-form")
+    : target.closest<HTMLFormElement>("form[data-form='card']");
   if ((mutationInFlight && !(mutationKind === "refresh" && cardForm)) || projectEditorMode || addColumnDraft) return;
   if (target.id.startsWith("board-filter-") && activeProject) {
     const filters = { ...cardFilters(activeProject) };
@@ -3813,32 +3995,21 @@ root.addEventListener("submit", (event) => {
 
 root.addEventListener("keydown", (event) => {
   const target = event.target as HTMLElement;
-  if (mutationKind === "refresh" && (event.key === "Escape" || target.getAttribute("role") === "tab" && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key))) {
-    event.preventDefault();
-    return;
+  if (event.key === "Enter" && target.id === "card-title-input" && !event.isComposing) {
+    event.preventDefault(); root.querySelector<HTMLElement>("#card-body-input")?.focus(); return;
   }
-  if (target.getAttribute("role") === "tab" && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
+  if (mutationKind === "refresh" && event.key === "Escape") {
     event.preventDefault();
-    if (target.closest("[data-tablist='description']")) {
-      const nextView = event.key === "Home"
-        ? "write"
-        : event.key === "End"
-          ? "preview"
-          : event.key === "ArrowRight"
-            ? target.id === "description-write-tab" ? "preview" : "write"
-            : target.id === "description-preview-tab" ? "write" : "preview";
-      showDescriptionView(nextView);
-      return;
-    }
-    const showActivity = event.key === "ArrowRight" || event.key === "End";
-    if (showActivity && !document.querySelector("#activity-tab")) return;
-    if (showActivity && (cardConflict || moveConflict)) return;
-    inspectorTab = showActivity ? "activity" : "card";
-    pendingFocusId = inspectorTab === "activity" ? "activity-tab" : "card-tab";
-    render();
     return;
   }
   if (event.key !== "Escape") return;
+  const cardMenu = root.querySelector<HTMLDetailsElement>(".document-menu[open]");
+  if (cardMenu) {
+    event.preventDefault();
+    cardMenu.open = false;
+    cardMenu.querySelector("summary")?.focus();
+    return;
+  }
   if (accessContext === "root" && workspaceCreationOpen && workspaceChoices.length) {
     event.preventDefault();
     if (!mutationInFlight) void cancelWorkspaceCreation();
@@ -3917,6 +4088,7 @@ function pendingObjectReturn(): { slug: string; path: string } | null {
 }
 
 function selectedObjectPath(): string {
+  if (teamView) return teamPath(teamView.team);
   if (workspaceObjectLocation && !selectedCardId) return "/";
   const commentId = linkedCommentId && activeProject?.cards.find(card => card.id === selectedCardId)?.comments.some(comment => comment.id === linkedCommentId) ? linkedCommentId : null;
   return objectPath(activeProject ? { projectId: activeProject.id,
@@ -3926,7 +4098,9 @@ function selectedObjectPath(): string {
 function syncObjectLocation(): void {
   if (!session || accessContext === "root" || accessContext === "auth" || initialLoading || objectNavigationPending || objectLinkStatus || mutationInFlight || signOutPending) return;
   const path = selectedObjectPath();
-  if (window.location.pathname + window.location.hash !== path) {
+  const team = teamFromUrl(new URL(window.location.href));
+  const current = team === null ? window.location.pathname + window.location.hash : teamPath(team);
+  if (current !== path) {
     window.history[replaceObjectHistory ? "replaceState" : "pushState"](null, "", path);
   }
   replaceObjectHistory = false;
@@ -3950,6 +4124,8 @@ async function applyObjectLocation(): Promise<void> {
   const request = ++objectNavigationRequest;
   const epoch = sessionEpoch;
   const route = parseObjectRoute(window.location.pathname, window.location.hash);
+  const team = teamFromUrl(new URL(window.location.href));
+  teamView = null;
   objectNavigationPending = true;
   objectLinkStatus = null;
   linkedCommentId = null;
@@ -3974,6 +4150,16 @@ async function applyObjectLocation(): Promise<void> {
       return;
     }
     workspaceObjectLocation = !route.projectId;
+    if (team !== null) {
+      teamView = { team, teams: [], projects: [], loading: false, error: "" };
+      await refreshTeam();
+      if (!session || epoch !== sessionEpoch || request !== objectNavigationRequest) return;
+      const focusPath = window.history.state?.focusTeamCardPath;
+      const tileStillVisible = typeof focusPath === "string" && teamView?.projects.some(project =>
+        project.cards.some(card => objectPath({ projectId: project.id, cardId: card.id }) === focusPath));
+      pendingFocusId = tileStillVisible ? `team-card:${focusPath}` : "team-board-title";
+      return;
+    }
     if (!route.projectId) return;
     const project = await fetchProject(route.projectId);
     if (!session || epoch !== sessionEpoch || request !== objectNavigationRequest) return;

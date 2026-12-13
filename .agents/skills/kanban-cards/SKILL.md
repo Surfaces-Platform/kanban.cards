@@ -100,16 +100,27 @@ When `--column` is omitted, the server places the card in the first column. Read
 
 ## Record the next handoff
 
-Cards have four structured work fields:
+Read the pinned contract and workflow state with `card --card <id>`. List contract definitions with `contracts`. Use `export-card --card <id> --out <new-local-file.md>` to save exact Markdown and get the matching version and contract ID. Edit that file, then submit it with `update-card --card <id> --version <observed-version> --document-file <file.md>`. `--document-file -` reads stdin. To create a card, use `create-card --document-file <file.md>`, an external key where appropriate, and an optional `--contract`.
 
-| Field | Helper option | Values |
-| --- | --- | --- |
-| Next actor | `--next-actor` | `human` (You in the browser), `agent`, or `unassigned` |
-| Next action | `--next-action` | A concrete instruction; `""` clears it |
-| Priority | `--priority` | `High`, `Medium`, `Low`, or `unset` |
-| Blocker | `--blocked-reason` | What prevents progress; `""` clears it |
+A basic card needs a title heading. Put the suggested next actor and next action in optional Markdown frontmatter. The board reads the same values.
 
-Use these options on `create-card` or `update-card`. Existing cards start unassigned, with no priority, next action, or blocker. Set fields from the user's instructions and verified work state. Handoff fields do not assign an agent identity, start execution, grant access, or authorize publication. Columns still describe the workflow stage.
+```markdown
+---
+team: release
+next_actor: human
+next_action: Check the links
+priority: High
+---
+# Prepare the release notes
+
+Explain what changed for customers.
+
+## Acceptance checks
+
+- Each link opens the merged pull request.
+```
+
+Use `teams` to list team keys in the authenticated workspace and `team --team <key>` to see their cards grouped by home project. Team and next actor are descriptive. Set or clear operational blocking through `block-card` and `unblock-card` with the card version. The optional `blocker` frontmatter key can preserve the explanation even after work resumes. Move, archive, and restore also require their own versioned commands.
 
 Keep the Card body useful to a fresh session. Preserve the owner's decisions and unrelated content, and add or refresh a compact handoff containing:
 
@@ -117,9 +128,9 @@ Keep the Card body useful to a fresh session. Preserve the owner's decisions and
 - The verified result so far, with evidence and anything still unverified.
 - The source repository and revision, artifact references, and access prerequisites. A local path alone does not make an artifact accessible on another machine; state how the receiver can access it. Do not upload, share, or include secrets without authorization.
 - Remaining work, blockers, and acceptance checks.
-- The concrete next action, with the structured next actor and blocker matching the body.
+- Record the concrete next action once in `next_action` frontmatter.
 
-Use a versioned `update-card` to save the body and changed handoff fields together. Add a short result comment when work changes, then re-read the Project to confirm what persisted before claiming the handoff is ready. Do not paste the conversation transcript into the Card.
+Use a versioned `update-card` to save the Markdown document. Add a short result comment when work changes, then re-read the Project to confirm what persisted before claiming the handoff is ready. Do not paste the conversation transcript into the Card.
 
 Card versions prevent stale edits; they do not provide an exclusive work claim. The skill does not wake another agent. The receiving session must be started or resumed through its own platform.
 
@@ -132,7 +143,7 @@ node "{skill_dir}/scripts/kanban-cards-client.mjs" cards \
   --blocked false
 ```
 
-Filters combine with AND: this example returns active High-priority cards whose next actor is Agent and whose blocker is empty. Use `--next-actor unassigned`, `--priority unset`, or `--blocked true` to find missing handoffs or blocked work. Omit a filter to include every value for that field. Archived cards are excluded unless `--include-archived true` is supplied. Supply each option once. Repeated options and invalid or missing filter values fail instead of returning a broader list.
+Filters combine with AND: this example returns active High-priority cards whose next actor is Agent and whose blocked flag is clear. Use `--next-actor unassigned`, `--priority unset`, or `--blocked true` to find missing handoffs or blocked work. Omit a filter to include every value for that field. Archived cards are excluded unless `--include-archived true` is supplied. Supply each option once. Repeated options and invalid or missing filter values fail instead of returning a broader list.
 
 ## Execute and reconcile
 
@@ -147,9 +158,7 @@ Before work, read `project` or `cards` and note the card version. After substant
 ```bash
 node "{skill_dir}/scripts/kanban-cards-client.mjs" update-card \
   --card <card-id> \
-  --next-actor human \
-  --next-action "Review the setup path" \
-  --blocked-reason "" \
+  --document-file handoff.md \
   --version <card-version>
 
 node "{skill_dir}/scripts/kanban-cards-client.mjs" comment \
