@@ -45,6 +45,7 @@ struct SharedCardDraftRecord: Codable, Equatable {
     var legacyImported: Bool
     var conflicts: Set<CardDraftField>? = nil
     var pendingMove: MacPendingCardMove? = nil
+    var autosaveRequested: Bool? = nil
 }
 
 /// One editor state machine is shared by every surface showing the same Card.
@@ -60,6 +61,15 @@ final class SharedCardEditingSession {
     let openingSessionID: UUID
     @ObservationIgnored private var suppressPersistence = false
     @ObservationIgnored private var loaded = false
+    @ObservationIgnored private var autosaveTask: Task<Void, Never>?
+    @ObservationIgnored private var composingEditors: Set<UUID> = []
+    @ObservationIgnored private var lastPoll: ContinuousClock.Instant?
+    @ObservationIgnored private var polling = false
+    @ObservationIgnored private var lastPollFailed = false
+    @ObservationIgnored private var retrySeconds = 0
+    private(set) var autosaveRequested = false
+    private(set) var savingDocument = false
+    private var automaticSavePaused = false
     private(set) var invalidated = false
     private(set) var savedCard: Card?
     var pending: PendingCardDraft {
@@ -130,20 +140,87 @@ final class SharedCardEditingSession {
         return !pending.draft.matchesEditableFields(of: saved) || !pending.draft.matches(saved, field: .placement)
     }
     var interactionLocked: Bool {
-        saving || reviewingConflict || persistenceFailed || (pending.confirmed != nil && !receiptPersisted)
+        (saving && !savingDocument) || reviewingConflict || persistenceFailed || (pending.confirmed != nil && !receiptPersisted)
     }
     var editingDisabled: Bool {
-        !sessionIsCurrent || saving || reviewingConflict || draftLoadFailed || isReadOnly
-            || pending.submitted != nil || pending.confirmed != nil || pendingMove != nil
+        !sessionIsCurrent || (saving && !savingDocument) || reviewingConflict || draftLoadFailed || isReadOnly
+            || ((pending.submitted != nil || pending.confirmed != nil) && !autosaveRequested) || pendingMove != nil
     }
     var canChangeState: Bool {
-        !editingDisabled && !persistenceFailed && alternatives.isEmpty && conflicts.isEmpty && pending.requiresConflictReview != true
+        !editingDisabled && !saving && pending.submitted == nil && pending.confirmed == nil && !persistenceFailed && alternatives.isEmpty && conflicts.isEmpty && pending.requiresConflictReview != true
     }
 
     func editDocument(_ source: String) {
         guard !editingDisabled else { return }
+        guard !source.utf8.elementsEqual(pending.draft.canonicalSource.utf8) else { return }
+        autosaveRequested = true
+        automaticSavePaused = false
+        findings = []
         pending.draft.setDocument(source)
         savedMessage = nil
+        scheduleAutosave()
+    }
+
+    func compositionChanged(in editor: UUID, active: Bool) {
+        if active { composingEditors.insert(editor); return }
+        guard composingEditors.remove(editor) != nil, composingEditors.isEmpty else { return }
+        synchronizeIfClean()
+        scheduleAutosave()
+    }
+
+    var syncStatus: String {
+        if persistenceFailed { return "Local draft could not be saved" }
+        if !conflicts.isEmpty { return "Review changes" }
+        if savingDocument { return "Saving…" }
+        if pending.submitted != nil || (autosaveRequested && isDirty) { return "Saved on this Mac · waiting to sync" }
+        if isDirty { return "Local draft" }
+        if let savedMessage, savedMessage != "Saved" { return savedMessage }
+        return "Saved to workspace"
+    }
+
+    private func scheduleAutosave(after delay: Duration = .milliseconds(700)) {
+        autosaveTask?.cancel()
+        autosaveTask = nil
+        guard autosaveRequested, !automaticSavePaused, sessionIsCurrent, composingEditors.isEmpty,
+              !saving, !persistenceFailed, pendingMove == nil, !isReadOnly, canSave else { return }
+        // Accessibility workflows can exercise the pending interval on synthetic demo data.
+        #if DEBUG
+        let scheduledDelay: Duration = model?.isDemo == true && ProcessInfo.processInfo.arguments.contains("--demo-long-autosave-delay")
+            ? .seconds(180) : delay
+        #else
+        let scheduledDelay = delay
+        #endif
+        autosaveTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: scheduledDelay) } catch { return }
+            guard let self, self.composingEditors.isEmpty else { return }
+            self.autosaveTask = nil
+            await self.save(automatically: true)
+        }
+    }
+
+    func flushAutosave() {
+        scheduleAutosave(after: .zero)
+    }
+
+    /// The view owns the polling lifetime; multiple windows share one cache and one ongoing read.
+    func followVisibleCard() async {
+        guard let model, !model.isDemo else { return }
+        while !Task.isCancelled, sessionIsCurrent {
+            let now = ContinuousClock.now
+            if !polling, lastPoll.map({ $0.duration(to: now) >= .seconds(1) }) ?? true {
+                polling = true
+                lastPoll = now
+                do {
+                    try await model.refreshCard(id: cardID, projectID: projectID, in: workspace)
+                    if lastPollFailed, !saving, sessionIsCurrent { flushAutosave() }
+                    lastPollFailed = false
+                } catch {
+                    if !Task.isCancelled { lastPollFailed = true }
+                }
+                polling = false
+            }
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+        }
     }
 
     func revealFinding(_ finding: NativeCardDocumentFinding) {
@@ -189,6 +266,7 @@ final class SharedCardEditingSession {
                 alternatives = record.alternatives
                 conflicts = record.conflicts ?? []
                 pendingMove = record.pendingMove
+                autosaveRequested = record.autosaveRequested == true
                 recoveredDraft = isDirty || pending.submitted != nil || pending.confirmed != nil || pendingMove != nil || !alternatives.isEmpty
             } else {
                 var retained: [RetainedCardEditingDraft] = []
@@ -209,6 +287,7 @@ final class SharedCardEditingSession {
             receiptPersisted = pending.confirmed != nil && !model.drafts.hasRecovery(ownerID: ownerID, resourceKey: resourceKey)
             moveReceiptPersisted = pendingMove?.confirmedCard != nil && !model.drafts.hasRecovery(ownerID: ownerID, resourceKey: resourceKey)
             synchronizeIfClean()
+            scheduleAutosave()
         } catch {
             loaded = true
             draftLoadFailed = true
@@ -224,9 +303,9 @@ final class SharedCardEditingSession {
     }
 
     func synchronizeIfClean() {
-        guard loaded, sessionIsCurrent, pending.submitted == nil, pending.confirmed == nil,
+        guard loaded, sessionIsCurrent, composingEditors.isEmpty, pending.submitted == nil, pending.confirmed == nil,
               !draftLoadFailed, let base = savedCard, let current = currentCard,
-              current != base else { return }
+              current.version >= base.version, current != base else { return }
         reconcile(with: current)
     }
 
@@ -264,6 +343,7 @@ final class SharedCardEditingSession {
         latest = conflicts.isEmpty ? nil : savedCard
         suppressPersistence = false
         persist()
+        scheduleAutosave()
     }
 
     func moveToProposedColumn() async {
@@ -277,7 +357,7 @@ final class SharedCardEditingSession {
     func move(to columnID: String, refreshBeforeMove: Bool = true, onRefreshFailure: ((String) -> Void)? = nil) async throws -> Card {
         guard sessionIsCurrent, !saving, let model else { throw CancellationError() }
         saving = true
-        defer { saving = false }
+        defer { saving = false; scheduleAutosave() }
         if pending.confirmed != nil {
             finishConfirmedDraft()
             throw APIError(message: "Finish the earlier Card save before starting a separate Move.")
@@ -347,7 +427,7 @@ final class SharedCardEditingSession {
         }
         // Persist the readback transition before allowing another operation.
         let record = SharedCardDraftRecord(pending: pending, savedCard: savedCard ?? current,
-            alternatives: alternatives, legacyImported: true, conflicts: conflicts, pendingMove: nil)
+            alternatives: alternatives, legacyImported: true, conflicts: conflicts, pendingMove: nil, autosaveRequested: autosaveRequested)
         do { try model.drafts.save(record, ownerID: ownerID, resourceKey: resourceKey) }
         catch { persistenceFailed = true; throw error }
         pendingMove = nil; moveReceiptPersisted = false
@@ -363,7 +443,7 @@ final class SharedCardEditingSession {
         if !moveReceiptPersisted { persist() }
         guard moveReceiptPersisted else { return }
         let record = SharedCardDraftRecord(pending: pending, savedCard: savedCard ?? moved,
-            alternatives: alternatives, legacyImported: true, conflicts: conflicts, pendingMove: nil)
+            alternatives: alternatives, legacyImported: true, conflicts: conflicts, pendingMove: nil, autosaveRequested: autosaveRequested)
         do {
             try model.drafts.save(record, ownerID: ownerID, resourceKey: resourceKey)
             pendingMove = nil; moveReceiptPersisted = false; persistenceFailed = false; persistenceError = nil
@@ -379,7 +459,7 @@ final class SharedCardEditingSession {
         guard loaded, sessionIsCurrent, !draftLoadFailed, let model, let savedCard else { return }
         do {
             let record = SharedCardDraftRecord(pending: pending, savedCard: savedCard,
-                alternatives: alternatives, legacyImported: true, conflicts: conflicts, pendingMove: pendingMove)
+                alternatives: alternatives, legacyImported: true, conflicts: conflicts, pendingMove: pendingMove, autosaveRequested: autosaveRequested)
             try model.drafts.save(record, ownerID: ownerID, resourceKey: resourceKey)
             persistenceFailed = false
             persistenceError = nil
@@ -431,7 +511,7 @@ final class SharedCardEditingSession {
             return
         }
         let record = SharedCardDraftRecord(pending: pending, savedCard: savedCard,
-            alternatives: [], legacyImported: true, conflicts: conflicts, pendingMove: pendingMove)
+            alternatives: [], legacyImported: true, conflicts: conflicts, pendingMove: pendingMove, autosaveRequested: autosaveRequested)
         do {
             try model.drafts.save(record, ownerID: ownerID, resourceKey: resourceKey)
             alternatives = []
@@ -470,7 +550,7 @@ final class SharedCardEditingSession {
     func retryRefresh() async {
         guard sessionIsCurrent, !saving, let model else { return }
         saving = true
-        defer { saving = false }
+        defer { saving = false; scheduleAutosave() }
         do {
             try await model.loadProject(id: projectID, in: workspace)
             guard sessionIsCurrent else { return }
@@ -480,12 +560,20 @@ final class SharedCardEditingSession {
         } catch { if sessionIsCurrent { refreshError = error.localizedDescription } }
     }
 
-    func save() async {
-        guard canSave, let model else { return }
+    func save(automatically: Bool = false) async {
+        guard canSave, composingEditors.isEmpty, let model else { return }
+        autosaveTask?.cancel()
+        autosaveTask = nil
+        if !automatically { automaticSavePaused = false }
+        savingDocument = autosaveRequested && pendingMove == nil
         saving = true
         savedMessage = nil
         errorMessage = nil
-        defer { saving = false }
+        defer {
+            savingDocument = false
+            saving = false
+            scheduleAutosave(after: retrySeconds == 0 ? .milliseconds(700) : .seconds(retrySeconds))
+        }
         findings = []
         if pendingMove != nil {
             do {
@@ -499,7 +587,6 @@ final class SharedCardEditingSession {
             await reconcileUnknownUpdate()
             return
         }
-        let retryingUncertainRequest = false
         if let savedCard {
             // Placement is sent exclusively by the destination-only Move path.
             pending.draft.adopt(CardDraft(card: savedCard), field: .placement)
@@ -507,19 +594,15 @@ final class SharedCardEditingSession {
         pending.submitted = pending.draft
         persist()
         guard !persistenceFailed else {
-            if !retryingUncertainRequest { pending.submitted = nil; persist() }
+            pending.submitted = nil; persist()
             return
         }
+        guard let submitted = pending.submitted else { return }
         do {
-            _ = try await model.saveCard(pending.submitted!, projectID: projectID, in: workspace, key: pending.key,
-                onConfirmed: { [weak self] in
-                    guard let self, self.sessionIsCurrent else { return }
-                    self.pending.confirmed = ConfirmedDraftReceipt(confirmedAt: ServerTimestamp.string())
-                    self.persist()
-                },
+            _ = try await model.saveCard(submitted, projectID: projectID, in: workspace, key: pending.key, refreshProject: !automatically,
                 onSavedCard: { [weak self] saved in
                     guard let self, self.sessionIsCurrent else { return }
-                    self.pending.confirmed?.createdCard = saved
+                    self.pending.confirmed = ConfirmedDraftReceipt(confirmedAt: ServerTimestamp.string(), createdCard: saved)
                     self.persist()
                 },
                 onRefreshFailure: { [weak self] message in
@@ -541,59 +624,67 @@ final class SharedCardEditingSession {
                 suppressPersistence = false
                 persist()
                 await reviewConflict()
+                if pending.requiresConflictReview == true && conflicts.isEmpty { backOff() }
                 return
             } else if let apiError = error as? APIError, let status = apiError.statusCode, status < 500, status != 408 {
                 suppressPersistence = true
                 pending.submitted = nil
                 pending.key = UUID().uuidString
                 suppressPersistence = false
+                // A contract rejection applies to the submitted revision. A newer local edit may already fix it.
+                automaticSavePaused = pending.draft.matchesEditableFields(of: submitted)
+            } else {
+                backOff()
             }
             persist()
-            if let apiError = error as? APIError, !apiError.findings.isEmpty { findings = apiError.findings }
-            else if (error as? APIError)?.isUnauthorized == true { model.handle(error) }
-            else { errorMessage = error.localizedDescription }
+            if let apiError = error as? APIError, !apiError.findings.isEmpty {
+                if automaticSavePaused { findings = apiError.findings }
+            } else if (error as? APIError)?.isUnauthorized == true { model.handle(error) }
+            else if !automatically || automaticSavePaused { errorMessage = error.localizedDescription }
             return
         }
         guard sessionIsCurrent else { return }
         finishConfirmedDraft()
     }
 
+    private func backOff() {
+        retrySeconds = min(30, max(2, retrySeconds * 2))
+    }
+
     private func reconcileUnknownUpdate() async {
         guard sessionIsCurrent, let model, let submitted = pending.submitted else { return }
         do {
-            try await model.loadProject(id: projectID, in: workspace)
+            try await model.refreshCard(id: cardID, projectID: projectID, in: workspace)
             guard sessionIsCurrent, let current = currentCard else {
                 errorMessage = "This Card is unavailable. The submitted snapshot and draft are retained."
                 return
             }
-            suppressPersistence = true
-            pending.submitted = nil
-            pending.key = UUID().uuidString
-            suppressPersistence = false
             if submitted.matchesSubmittedText(on: current) {
-                // Matching current values cannot attribute a lost PATCH response.
-                suppressPersistence = true
-                pending.draft = CardDraft(card: current)
-                savedCard = current
-                conflicts = []
-                pending.requiresConflictReview = false
-                latest = nil
-                suppressPersistence = false
-                savedMessage = "Current saved values match the submitted changes."
-                persist()
+                // Convergence is sufficient; the read does not identify which write reached the server.
+                finishSubmission(on: current, submitted: submitted)
+                if !persistenceFailed { savedMessage = "Current saved values match the submitted changes." }
             } else {
+                suppressPersistence = true
+                pending.submitted = nil
+                pending.key = UUID().uuidString
+                suppressPersistence = false
                 reconcile(with: current)
-                errorMessage = "The current saved Card differs from the submitted changes. Review your retained draft, then choose Save for a new request."
+                if !autosaveRequested || !conflicts.isEmpty {
+                    errorMessage = "The current saved Card differs from the submitted changes. Review your retained draft."
+                }
             }
         } catch {
             guard sessionIsCurrent else { return }
-            errorMessage = "The previous save is still unconfirmed. Its exact snapshot is retained. \(error.localizedDescription)"
+            backOff()
+            if !autosaveRequested {
+                errorMessage = "The previous save is still unconfirmed. Its exact snapshot is retained. \(error.localizedDescription)"
+            }
             if (error as? APIError)?.isUnauthorized == true { model.handle(error) }
         }
     }
 
     private func finishConfirmedDraft() {
-        guard sessionIsCurrent, pending.confirmed != nil, let model else { return }
+        guard sessionIsCurrent, pending.confirmed != nil else { return }
         if !receiptPersisted { persist() }
         guard receiptPersisted else { return }
         let receiptCard = pending.confirmed?.createdCard
@@ -604,18 +695,36 @@ final class SharedCardEditingSession {
             refreshError = "Card saved. Refresh to load its saved values before continuing."
             return
         }
-        let clean = PendingCardDraft(draft: CardDraft(card: saved), key: UUID().uuidString)
-        let record = SharedCardDraftRecord(pending: clean, savedCard: saved,
-            alternatives: alternatives, legacyImported: true, conflicts: [])
+        finishSubmission(on: saved, submitted: pending.submitted)
+    }
+
+    /// A receipt acknowledges only the submitted text. Rebase everything typed since that snapshot.
+    private func finishSubmission(on saved: Card, submitted: CardDraft?) {
+        guard let model else { return }
+        var next = PendingCardDraft(draft: CardDraft(card: saved), key: UUID().uuidString)
+        var remainingConflicts: Set<CardDraftField> = []
+        if let submitted, !pending.draft.matchesEditableFields(of: submitted) {
+            var sent = saved
+            sent.document = submitted.canonicalSource
+            let merge = pending.draft.reconcile(base: sent, latest: saved)
+            next.draft = merge.draft
+            remainingConflicts = merge.conflicts
+            next.requiresConflictReview = !remainingConflicts.isEmpty
+        }
+        let queued = autosaveRequested && !next.draft.matchesEditableFields(of: CardDraft(card: saved))
+        let record = SharedCardDraftRecord(pending: next, savedCard: saved, alternatives: alternatives,
+            legacyImported: true, conflicts: remainingConflicts, autosaveRequested: queued)
         do {
             // Replacing the receipt atomically with the saved baseline completes
             // recovery without ever replaying an already confirmed mutation.
             try model.drafts.save(record, ownerID: ownerID, resourceKey: resourceKey)
             suppressPersistence = true
-            pending = clean
+            pending = next
             savedCard = saved
-            conflicts = []
-            latest = nil
+            conflicts = remainingConflicts
+            latest = remainingConflicts.isEmpty ? nil : saved
+            autosaveRequested = queued
+            retrySeconds = 0
             recoveredDraft = false
             receiptPersisted = false
             persistenceFailed = false
@@ -632,7 +741,7 @@ final class SharedCardEditingSession {
     func revert() async {
         guard canRevert, let model else { return }
         saving = true
-        defer { saving = false }
+        defer { saving = false; scheduleAutosave() }
         do {
             try await model.loadProject(id: projectID, in: workspace)
             guard sessionIsCurrent, let current = currentCard else { return }
@@ -642,6 +751,8 @@ final class SharedCardEditingSession {
             try model.drafts.save(record, ownerID: ownerID, resourceKey: resourceKey)
             suppressPersistence = true
             pending = clean
+            autosaveRequested = false
+            retrySeconds = 0
             savedCard = current
             conflicts = []
             alternatives = []
@@ -674,10 +785,12 @@ final class SharedCardEditingSession {
         if loaded, !draftLoadFailed, let model, let savedCard,
            isDirty || pending.submitted != nil || pending.confirmed != nil || pendingMove != nil || !alternatives.isEmpty {
             let record = SharedCardDraftRecord(pending: pending, savedCard: savedCard,
-                alternatives: alternatives, legacyImported: true, conflicts: conflicts, pendingMove: pendingMove)
+                alternatives: alternatives, legacyImported: true, conflicts: conflicts, pendingMove: pendingMove, autosaveRequested: autosaveRequested)
             try? model.drafts.retainForRecovery(record, ownerID: ownerID, resourceKey: resourceKey)
         }
         invalidated = true
+        autosaveTask?.cancel()
+        autosaveTask = nil
         suppressPersistence = true
         pending = PendingCardDraft(draft: CardDraft(columnId: ""), key: UUID().uuidString)
         savedCard = nil

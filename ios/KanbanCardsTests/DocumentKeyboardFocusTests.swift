@@ -9,6 +9,7 @@ final class DocumentKeyboardFocusTests: XCTestCase {
         var document = "# "
         var sourceMode = false
         var editable = true
+        var composing = false
     }
 
     private struct FormHost: View {
@@ -16,7 +17,8 @@ final class DocumentKeyboardFocusTests: XCTestCase {
         var body: some View {
             Form {
                 Section {
-                    NativeCardDocumentEditor(document: $draft.document, sourceMode: draft.sourceMode, isEditable: draft.editable)
+                    NativeCardDocumentEditor(document: $draft.document, sourceMode: draft.sourceMode, isEditable: draft.editable,
+                        onCompositionChange: { draft.composing = $0 })
                 }
             }
             .modifier(CardDocumentViewport())
@@ -95,10 +97,10 @@ final class DocumentKeyboardFocusTests: XCTestCase {
         try await waitUntil { draft.document == "# Next\n\nEdited" && view.isFirstResponder }
         let toolbar = try XCTUnwrap(view.inputAccessoryView as? UIToolbar)
         try await waitUntil { toolbar.window != nil && toolbar.bounds.height > 0 }
-        let done = try XCTUnwrap(toolbar.items?.first { $0.accessibilityIdentifier == "card.dismiss-keyboard" })
-        XCTAssertEqual(done.accessibilityLabel, "Done")
-        let action = try XCTUnwrap(done.action)
-        XCTAssertTrue(UIApplication.shared.sendAction(action, to: done.target, from: done, for: nil))
+        let hideKeyboard = try XCTUnwrap(toolbar.items?.first { $0.accessibilityIdentifier == "card.dismiss-keyboard" })
+        XCTAssertEqual(hideKeyboard.accessibilityLabel, "Hide keyboard")
+        let action = try XCTUnwrap(hideKeyboard.action)
+        XCTAssertTrue(UIApplication.shared.sendAction(action, to: hideKeyboard.target, from: hideKeyboard, for: nil))
         try await waitUntil { !view.isFirstResponder }
         XCTAssertEqual(draft.document, "# Next\n\nEdited")
         draft.editable = false
@@ -107,5 +109,15 @@ final class DocumentKeyboardFocusTests: XCTestCase {
         draft.editable = true
         try await waitUntil { view.isEditable }
         XCTAssertFalse(view.accessibilityTraits.contains(.notEnabled))
+
+        XCTAssertTrue(view.becomeFirstResponder())
+        view.selectedRange = NSRange(location: view.text.utf16.count, length: 0)
+        view.setMarkedText("入力", selectedRange: NSRange(location: 2, length: 0))
+        XCTAssertNotNil(view.markedTextRange)
+        XCTAssertTrue(draft.composing)
+        view.unmarkText()
+        XCTAssertNil(view.markedTextRange)
+        XCTAssertFalse(draft.composing)
+        XCTAssertTrue(view.isFirstResponder)
     }
 }

@@ -11,7 +11,7 @@ final class NativeWindowWorkflowTests: XCTestCase {
     }
 
     func testSI005MoveWithDirtyTitleThenExplicitSavePreservesNewColumn() throws {
-        let app = launch()
+        let app = launch(extraArguments: ["--demo-long-autosave-delay"])
         let first = viewer(homepage, in: app)
         XCTAssertTrue(first.waitForExistence(timeout: 10))
         focus(homepage, in: app)
@@ -121,7 +121,7 @@ final class NativeWindowWorkflowTests: XCTestCase {
     }
 
     func testSaveSharesBoardStateAndRevertKeepsTheWindowEditable() throws {
-        let app = launch()
+        let app = launch(extraArguments: ["--demo-long-autosave-delay"])
         let first = viewer(homepage, in: app)
         XCTAssertTrue(first.waitForExistence(timeout: 10))
         focus(homepage, in: app)
@@ -424,7 +424,7 @@ final class NativeWindowWorkflowTests: XCTestCase {
     func testGracefulRelaunchRestoresIndependentWindowsGeometryAndLocalDraft() throws {
         // The first launch resets only synthetic draft/frame fixtures. Both launches
         // allow normal macOS state restoration; the second does not force example windows.
-        let app = launch(restoration: true)
+        let app = launch(restoration: true, extraArguments: ["--demo-long-autosave-delay"])
         // The preceding case may restore no board. Establish this test's starting
         // fixture through the normal command; the second launch stays unforced.
         showBoard(app)
@@ -460,7 +460,7 @@ final class NativeWindowWorkflowTests: XCTestCase {
         app.typeKey("q", modifierFlags: .command)
         XCTAssertTrue(app.wait(for: .notRunning, timeout: 10))
 
-        app.launchArguments = ["--demo", "-NSQuitAlwaysKeepsWindows", "YES", "-ApplePersistenceIgnoreState", "NO"]
+        app.launchArguments = ["--demo", "--demo-long-autosave-delay", "-NSQuitAlwaysKeepsWindows", "YES", "-ApplePersistenceIgnoreState", "NO"]
         app.launch()
         let restoredFirst = viewer(homepage, in: app)
         let restoredSecond = viewer(signup, in: app)
@@ -591,7 +591,7 @@ final class NativeWindowWorkflowTests: XCTestCase {
     func testNativeVoiceOverReadsCurrentCardContentAfterSave() throws {
         guard #available(macOS 27.0, *) else { XCTFail("Requires the macOS 27 VoiceOver test service."); return }
         try withVoiceOverDemo("Current Card speech after Save",
-                              openExampleCards: true, resetBoardCursor: false) { flow in
+                              openExampleCards: true, resetBoardCursor: false, longAutosaveDelay: true) { flow in
             let app = flow.app
             focus(homepage, in: app)
             let first = viewer(homepage, in: app)
@@ -668,7 +668,7 @@ final class NativeWindowWorkflowTests: XCTestCase {
     func testNativeVoiceOverRequiredTitleAndIndependentCardEditing() throws {
         guard #available(macOS 27.0, *) else { XCTFail("Requires the macOS 27 VoiceOver test service."); return }
         try withVoiceOverDemo("Required Title and independent editable Cards",
-                              openExampleCards: true, resetBoardCursor: false) { flow in
+                              openExampleCards: true, resetBoardCursor: false, longAutosaveDelay: true) { flow in
             let app = flow.app
             focus(homepage, in: app)
             let first = viewer(homepage, in: app)
@@ -719,7 +719,7 @@ final class NativeWindowWorkflowTests: XCTestCase {
 
     @available(macOS 27.0, *)
     private func withVoiceOverDemo(_ name: String, openExampleCards: Bool = false,
-                                  resetBoardCursor: Bool = true,
+                                  resetBoardCursor: Bool = true, longAutosaveDelay: Bool = false,
                                   body: (VoiceOverWorkflow) throws -> Void) throws {
         let vo = XCUIDevice.shared.voiceOverService
         let initiallyEnabled = vo.isEnabled
@@ -735,6 +735,7 @@ final class NativeWindowWorkflowTests: XCTestCase {
         app.launchArguments = ["--demo", "--card-view", "windows", "--reset-demo-drafts", "--reset-demo-window-layout",
                                "-ApplePersistenceIgnoreState", "YES"]
         if openExampleCards { app.launchArguments.append("--open-example-cards") }
+        if longAutosaveDelay { app.launchArguments.append("--demo-long-autosave-delay") }
         app.launch()
         showBoard(app)
         XCTAssertTrue(board(in: app).waitForExistence(timeout: 10))

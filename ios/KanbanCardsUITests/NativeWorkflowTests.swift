@@ -7,13 +7,17 @@ final class NativeWorkflowTests: XCTestCase {
     override func setUp() async throws { continueAfterFailure = false }
     override func tearDown() async throws { app?.terminate(); app = nil }
 
-    func testSI001SI005DirectEditingExplicitSaveAndSeparateMove() throws {
+    func testSI001SI005DirectEditingAutosaveAndSeparateMove() throws {
         let app = launch()
         openCard(app)
         let title = DocumentEditorActions.document(app)
         XCTAssertTrue(title.waitForExistence(timeout: 5), "Opening a Card must expose its editable fields directly.")
         DocumentEditorActions.replaceSource("# Verify the native workflow\n\nCheck the native Card workflow.", in: app)
         DocumentEditorActions.assertTitle("Verify the native workflow", in: app)
+        let state = app.staticTexts["card.editing-state"]
+        reveal(state, in: app, towardTop: true)
+        let saved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Saved to workspace"), object: state)
+        XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 6), .completed)
         let moveRow = app.buttons["card.move"].firstMatch
         reveal(moveRow, in: app)
         moveRow.tap()
@@ -22,10 +26,6 @@ final class NativeWorkflowTests: XCTestCase {
         done.tap()
         XCTAssertEqual(moveRow.label, "Move from Done")
         DocumentEditorActions.assertTitle("Verify the native workflow", in: app)
-        app.buttons["card.save"].tap()
-        let state = app.staticTexts["card.editing-state"]
-        reveal(state, in: app, towardTop: true)
-        XCTAssertEqual(state.label, "Saved")
         attach(app, named: "SI-005 saved title and Done destination")
         app.buttons["Close"].tap()
         XCTAssertTrue(app.staticTexts["Verify the native workflow"].firstMatch.waitForExistence(timeout: 5))
@@ -36,10 +36,10 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertEqual(savedDestination.label, "Move from Done")
     }
 
-    func testSI003CloseAndRelaunchRetainUnsubmittedDraftAndRevertDoesNotSave() throws {
-        let app = launch()
+    func testSI003EarlierPrivateDraftStaysLocalAfterRelaunchAndRevertDoesNotSave() throws {
+        let app = launch(extra: ["--demo-retained-private-card"])
         openCard(app)
-        DocumentEditorActions.replaceSource("# Keep this unsaved draft\n\nCheck the native Card workflow.", in: app)
+        DocumentEditorActions.assertTitle("Keep this unsaved draft", in: app)
         app.buttons["Close"].tap()
         XCTAssertTrue(app.staticTexts["Review the iPhone app"].firstMatch.waitForExistence(timeout: 5), "Closing must not commit proposed title.")
         app.terminate()
@@ -55,7 +55,7 @@ final class NativeWorkflowTests: XCTestCase {
         let reverted = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             let title = DocumentEditorActions.document(app)
             return title.exists && (title.value as? String)?.components(separatedBy: "\n").first == "Review the iPhone app"
-                && app.staticTexts["card.editing-state"].label == "Saved"
+                && app.staticTexts["card.editing-state"].label == "Saved to workspace"
         }, object: nil)
         let completed = XCTWaiter.wait(for: [reverted], timeout: 5)
         if completed != .completed { attach(app, named: "SI-003 Revert result did not arrive") }

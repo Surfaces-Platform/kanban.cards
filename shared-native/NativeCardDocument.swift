@@ -135,6 +135,14 @@ enum NativeCardDocumentCodec {
             ?? .init(raw: true, runs: [.init(text: document)])
     }
 
+    static func textPositions(from before: String, to after: String, selection: NSRange, anchor: Int) -> (NSRange, Int) {
+        guard !before.utf8.elementsEqual(after.utf8),
+              let offsets = NativeDocumentRuntime.shared.decode("mapTextPositions",
+                [before, after, [selection.location, NSMaxRange(selection), anchor]], as: [Int].self),
+              offsets.count == 3 else { return (selection, anchor) }
+        return (NSRange(location: offsets[0], length: max(0, offsets[1] - offsets[0])), offsets[2])
+    }
+
     static func formatting(_ source: String, range: NSRange, style: String, session: String = "") -> String? {
         NativeDocumentRuntime.shared.string("formatting", [source, range.location, NSMaxRange(range), style, session])
     }

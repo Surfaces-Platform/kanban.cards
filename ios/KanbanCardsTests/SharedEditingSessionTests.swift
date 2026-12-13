@@ -36,6 +36,40 @@ final class SharedEditingSessionTests: XCTestCase {
         if FileManager.default.fileExists(atPath: directory.path) { try FileManager.default.removeItem(at: directory) }
     }
 
+    func testInterruptedAutosaveRestoresNewerTypingAndReadsPreviousWriteBeforeRetrying() async throws {
+        var base = baseline()
+        base.document = "# Original\n\nFirst paragraph."
+        var submitted = CardDraft(card: base)
+        submitted.setDocument("# Original\n\nFirst edit.")
+        var later = submitted
+        later.setDocument("# Original\n\nFirst edit, plus subsequent typing.")
+        let retained = PendingCardDraft(draft: later, key: "interrupted-autosave", submitted: submitted,
+            baseline: base, submissionBase: base, autosaveRequested: true)
+        _ = try installRetained(retained, resource: "card:project-a:card-a")
+        var received = base
+        received.version += 1
+        received.document = submitted.document
+        try enqueueCard(received)
+        let session = editing(base)
+        await session.save(automatically: true)
+        XCTAssertNil(session.pending.submitted)
+        XCTAssertEqual(session.pending.draft.document, later.document)
+        XCTAssertEqual(session.pending.draft.version, received.version)
+        XCTAssertTrue(session.dirty)
+        XCTAssertFalse(SliceURLProtocol.state.requests.contains { $0.method == "PATCH" })
+
+        var saved = received
+        saved.version += 1
+        saved.document = later.document
+        try enqueueCard(saved)
+        await session.save(automatically: true)
+        XCTAssertFalse(session.dirty)
+        XCTAssertEqual(session.latest.document, later.document)
+        let patches = SliceURLProtocol.state.requests.filter { $0.method == "PATCH" }
+        XCTAssertEqual(patches.count, 1)
+        XCTAssertEqual(patches.first?.header("X-Kanban-Version"), String(received.version))
+    }
+
     func testSharedFixtureVectorsSI005SI007SI008SI009SI014UseProductionReconciler() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let fixtureURL = root.appendingPathComponent("tests/fixtures/shared-editing.json")

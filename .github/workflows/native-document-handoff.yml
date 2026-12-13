@@ -87,6 +87,7 @@ jobs:
             -resultBundlePath .local/mac-ui.xcresult -parallel-testing-enabled NO \
             -collect-test-diagnostics never CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual \
             CODE_SIGNING_ALLOWED=YES CODE_SIGN_ENTITLEMENTS= \
+            -only-testing:KanbanCardsUITests/CardContextMenuAndInlineEditTests/testTypingInWindowAutosavesToBoardWithoutSaveOrRefresh \
             -only-testing:KanbanCardsUITests/WorkspaceActivityTests/testTeamBoardEditsCanonicalCardAndRefreshesOnReturn \
             -only-testing:KanbanCardsUITests/NativeWindowWorkflowTests/testSI005MoveWithDirtyTitleThenExplicitSavePreservesNewColumn test
       - name: Type into new and existing iPhone documents
@@ -101,7 +102,7 @@ jobs:
             -resultBundlePath .local/iphone-ui.xcresult -parallel-testing-enabled NO \
             -collect-test-diagnostics never CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
             -only-testing:KanbanCardsUITests/NativeWorkflowTests/testCreateProjectAndCard \
-            -only-testing:KanbanCardsUITests/NativeWorkflowTests/testSI001SI005DirectEditingExplicitSaveAndSeparateMove \
+            -only-testing:KanbanCardsUITests/NativeWorkflowTests/testSI001SI005DirectEditingAutosaveAndSeparateMove \
             -only-testing:KanbanCardsUITests/NativeWorkflowTests/testSI004LocalFailureExposesStandardCopyExportAndPreventsSilentClose test
       - uses: actions/upload-artifact@v4
         if: failure()

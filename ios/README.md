@@ -28,7 +28,7 @@ Native creation uses the owner-session `POST /api/workspaces` contract. The back
 
 ## Document cards and team boards
 
-On an existing card, **Save** commits document edits. Move, Block, Unblock, Archive and Restore use separate commands. A rejected move shows the contract finding. Edit the indicated source, save the correction, and choose the destination again.
+Type directly on an existing card. The app protects the draft on this iPhone, saves changes to the workspace after a pause, and checks for newer edits while the card is open. You can leave the keyboard up to see changes arrive. An older draft from before autosave stays local until you edit it or choose **Save**. Move, Block, Unblock, Archive and Restore use separate commands. If a move fails its contract, correct the indicated passage, let the edit save, and choose the destination again.
 
 From the Workspace’s Projects list, open **Team boards** and select the exact team from the Markdown header. Cards appear under their home projects and columns. Open a card there to use its usual editor and local draft. Going back refreshes the team board.
 

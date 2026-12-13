@@ -223,6 +223,13 @@ final class KanbanAPIClient {
         return result.project
     }
 
+    func card(id: String, projectID: String, in workspace: Workspace) async throws -> Card {
+        let result: CardResult = try await request(origin: workspaceOrigin(workspace),
+            path: ["projects", projectID, "cards", id])
+        guard result.card.id == id else { throw APIError(message: "The server returned a different Card.") }
+        return result.card
+    }
+
     func createCard(_ draft: CardDraft, projectID: String, in workspace: Workspace,
                     idempotencyKey: String) async throws -> Card {
         let result: CardResult = try await request(origin: workspaceOrigin(workspace), path: ["projects", projectID, "cards"],

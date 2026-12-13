@@ -15,6 +15,8 @@ struct PendingCardDraft: Codable, Equatable {
     var submissionBase: Card? = nil
     var unresolvedFields: [CardDraftField]? = nil
     var move: PendingCardMove? = nil
+    // Absent on private drafts created before automatic saving.
+    var autosaveRequested: Bool? = nil
     var schemaVersion: Int? = nil
 }
 

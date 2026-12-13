@@ -20,21 +20,24 @@ struct NativeCardDocumentEditor: View {
     var sourceMode: Bool
     var isEditable: Bool = true
     var focusLine: Int? = nil
+    private let onCompositionChange: (Bool) -> Void
     @Environment(\.isEnabled) private var enabled
     #if os(iOS)
     @Environment(\.nativeCardDocumentHeight) private var documentHeight
     #endif
 
-    init(document: Binding<String>, sourceMode: Bool, isEditable: Bool = true, focusLine: Int? = nil) {
+    init(document: Binding<String>, sourceMode: Bool, isEditable: Bool = true, focusLine: Int? = nil,
+         onCompositionChange: @escaping (Bool) -> Void = { _ in }) {
         self._document = document
         self.sourceMode = sourceMode
         self.isEditable = isEditable
         self.focusLine = focusLine
+        self.onCompositionChange = onCompositionChange
     }
 
     var body: some View {
         DocumentTextSurface(document: $document, sourceMode: sourceMode,
-                            editable: enabled && isEditable, focusLine: focusLine)
+                            editable: enabled && isEditable, focusLine: focusLine, onCompositionChange: onCompositionChange)
             #if os(iOS)
             .frame(height: documentHeight ?? 180)
             #else
@@ -98,6 +101,35 @@ private final class DocumentTextView: NSTextView {
         set { setSelectedRange(newValue) }
     }
     var composing: Bool { hasMarkedText() }
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        formatter?.compositionBegan()
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        formatter?.checkCompositionEnded()
+    }
+    override func unmarkText() {
+        super.unmarkText()
+        formatter?.checkCompositionEnded()
+    }
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        super.insertText(string, replacementRange: replacementRange)
+        formatter?.checkCompositionEnded()
+    }
+    var scrollAnchor: (offset: Int, inset: CGFloat)? {
+        guard window != nil, visibleRect.minY > 0 else { return nil }
+        let offset = characterIndexForInsertion(at: NSPoint(x: textContainerInset.width, y: visibleRect.minY))
+        guard let y = lineY(at: offset) else { return nil }
+        return (offset, y - visibleRect.minY)
+    }
+    private func lineY(at offset: Int) -> CGFloat? {
+        guard let window, offset != NSNotFound else { return nil }
+        let rect = firstRect(forCharacterRange: NSRange(location: offset, length: 0), actualRange: nil)
+        guard rect.height > 0 else { return nil }
+        return convert(window.convertFromScreen(rect), from: nil).minY
+    }
+    func restoreScroll(at offset: Int, inset: CGFloat) {
+        guard let y = lineY(at: offset) else { return }
+        scroll(NSPoint(x: visibleRect.minX, y: max(0, y - inset)))
+    }
     func focus() { window?.makeFirstResponder(self) }
 }
 #else
@@ -119,6 +151,7 @@ private final class DocumentTextView: UITextView {
         // moves the insertion point to the body before UIKit can insert a second newline.
         if text == "\n", formatter?.advanceFromTitle(selectedRange) == true { return }
         super.insertText(text)
+        formatter?.checkCompositionEnded()
     }
 
     override var keyCommands: [UIKeyCommand]? {
@@ -136,6 +169,26 @@ private final class DocumentTextView: UITextView {
         set { selectedRange = newValue }
     }
     var composing: Bool { markedTextRange != nil }
+    override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
+        formatter?.compositionBegan()
+        super.setMarkedText(markedText, selectedRange: selectedRange)
+        formatter?.checkCompositionEnded()
+    }
+    override func unmarkText() {
+        super.unmarkText()
+        formatter?.checkCompositionEnded()
+    }
+    var scrollAnchor: (offset: Int, inset: CGFloat)? {
+        guard bounds.minY > 0,
+              let position = closestPosition(to: CGPoint(x: textContainerInset.left, y: bounds.minY + 1)) else { return nil }
+        return (offset(from: beginningOfDocument, to: position), caretRect(for: position).minY - bounds.minY)
+    }
+    func restoreScroll(at offset: Int, inset: CGFloat) {
+        guard let position = position(from: beginningOfDocument, offset: offset) else { return }
+        let maximum = max(-adjustedContentInset.top, contentSize.height - bounds.height + adjustedContentInset.bottom)
+        let y = min(maximum, max(-adjustedContentInset.top, caretRect(for: position).minY - inset))
+        setContentOffset(CGPoint(x: contentOffset.x, y: y), animated: false)
+    }
     func focus() { becomeFirstResponder() }
 }
 #endif
@@ -145,6 +198,7 @@ private struct DocumentTextSurface {
     let sourceMode: Bool
     let editable: Bool
     let focusLine: Int?
+    let onCompositionChange: (Bool) -> Void
 }
 
 @MainActor
@@ -160,11 +214,29 @@ private final class DocumentTextCoordinator: NSObject {
     private var lastMode: Bool?
     private var lastLine: Int?
     private var changing = false
+    private var compositionActive = false
+    private var deferredPresentation = false
     private var pending: (viewText: String, edit: NativeDocumentEdit, presentation: (text: NSAttributedString, raw: Bool))?
     private var previousSelection: NSRange?
     private var lastFontSize: CGFloat?
 
     init(_ host: DocumentTextSurface) { self.host = host }
+
+    func compositionBegan() {
+        guard !compositionActive else { return }
+        compositionActive = true
+        host.onCompositionChange(true)
+    }
+
+    func checkCompositionEnded() {
+        guard compositionActive, let view, !view.composing else { return }
+        compositionActive = false
+        host.onCompositionChange(false)
+        if deferredPresentation {
+            deferredPresentation = false
+            refresh(host, in: view)
+        }
+    }
 
     private var bodySize: CGFloat {
         #if os(macOS)
@@ -223,16 +295,25 @@ private final class DocumentTextCoordinator: NSObject {
         let newFocus = host.sourceMode && host.focusLine != nil && (modeChanged || lastLine != host.focusLine)
         let externalEdit = source.map { !$0.utf8.elementsEqual(newDocument.utf8) } ?? true
         if externalEdit || modeChanged || lastFontSize != bodySize {
-            if externalEdit || modeChanged { view.documentUndo.history.removeAllActions() }
+            if host.editable && view.composing {
+                deferredPresentation = true
+                return
+            }
+            deferredPresentation = false
+            if modeChanged { view.documentUndo.history.removeAllActions() }
             pending = nil
             previousSelection = nil
             let rendered = presentation(newDocument)
-            let oldRange = view.selectionRange
+            let scroll = modeChanged ? nil : view.scrollAnchor
+            let (range, anchor) = modeChanged ? (NSRange(location: 0, length: 0), 0)
+                : NativeCardDocumentCodec.textPositions(from: visible, to: rendered.text.string,
+                    selection: view.selectionRange, anchor: scroll?.offset ?? 0)
             source = newDocument
-            install(rendered, in: view, selection: modeChanged ? NSRange(location: 0, length: 0) : oldRange)
+            install(rendered, in: view, selection: range)
+            if let scroll { view.restoreScroll(at: anchor, inset: scroll.inset) }
             lastFontSize = bodySize
+            lastMode = host.sourceMode
         }
-        lastMode = host.sourceMode
         lastLine = host.focusLine
         if view.isEditable != host.editable { view.isEditable = host.editable }
         #if os(macOS)
@@ -305,7 +386,7 @@ private final class DocumentTextCoordinator: NSObject {
             return true
         }
         // A structural edit such as splitting a list also draws the next bullet.
-        registerUndo(source, selection: view.selectionRange)
+        registerUndo(source, replacing: edit.document, selection: view.selectionRange)
         previousSelection = nil
         publish(edit.document, in: view, model: model, selection: .init(location: edit.caret, length: 0))
         return false
@@ -320,22 +401,33 @@ private final class DocumentTextCoordinator: NSObject {
         guard canFormat, let view, let source,
               let updated = NativeCardDocumentCodec.formatting(source, range: view.selectionRange, style: style, session: sessionID),
               !source.utf8.elementsEqual(updated.utf8) else { return }
-        restore(updated, selection: view.selectionRange)
+        restore(updated, replacing: source, selection: view.selectionRange)
     }
 
-    private func restore(_ document: String, selection: NSRange) {
-        guard let view, let before = source, host.editable else { return }
-        registerUndo(before, selection: view.selectionRange)
-        publish(document, in: view, model: presentation(document), selection: selection)
+    private func restore(_ document: String, replacing expected: String, selection: NSRange) {
+        guard let view, let before = source, host.editable, !view.composing else { return }
+        // Undo the local edit against the current document. A stale full snapshot
+        // would also undo edits which arrived from another device.
+        let merged = NativeCardDocumentCodec.merge(base: expected, draft: document, saved: before)
+        guard !merged.conflict, !merged.draft.utf8.elementsEqual(before.utf8) else { return }
+        var nextSelection = selection
+        let oldText = merged.draft.utf8.elementsEqual(document.utf8) ? nil : presentation(document).text.string
+        let model = presentation(merged.draft)
+        if let oldText {
+            nextSelection = NativeCardDocumentCodec.textPositions(from: oldText, to: model.text.string,
+                selection: selection, anchor: 0).0
+        }
+        registerUndo(before, replacing: merged.draft, selection: view.selectionRange)
+        publish(merged.draft, in: view, model: model, selection: nextSelection)
     }
 
-    private func registerUndo(_ document: String, selection: NSRange) {
+    private func registerUndo(_ document: String, replacing expected: String, selection: NSRange) {
         guard let manager = view?.documentUndo.history else { return }
         let startGroup = !manager.isUndoing && !manager.isRedoing
         if startGroup { manager.beginUndoGrouping() }
         defer { if startGroup { manager.endUndoGrouping() } }
         manager.registerUndo(withTarget: self) { target in
-            MainActor.assumeIsolated { target.restore(document, selection: selection) }
+            MainActor.assumeIsolated { target.restore(document, replacing: expected, selection: selection) }
         }
     }
 
@@ -355,7 +447,7 @@ private final class DocumentTextCoordinator: NSObject {
         previousSelection = nil
         guard !visible.utf8.elementsEqual(text.utf8) else { return }
         if raw {
-            registerUndo(source, selection: selectionBefore)
+            registerUndo(source, replacing: text, selection: selectionBefore)
             visible = text
             self.source = text
             host.document = text
@@ -375,7 +467,7 @@ private final class DocumentTextCoordinator: NSObject {
             install(presentation(source), in: view, selection: view.selectionRange)
             return
         }
-        registerUndo(source, selection: selectionBefore)
+        registerUndo(source, replacing: edit.document, selection: selectionBefore)
         if view.composing {
             self.source = edit.document
             visible = text
@@ -461,10 +553,11 @@ extension DocumentTextSurface: UIViewRepresentable {
         view.smartDashesType = .no
         view.allowsEditingTextAttributes = false
         let toolbar = UIToolbar()
-        let done = UIBarButtonItem(barButtonSystemItem: .done, target: view, action: #selector(UIResponder.resignFirstResponder))
-        done.accessibilityIdentifier = "card.dismiss-keyboard"
-        done.accessibilityLabel = NSLocalizedString("Done", comment: "Dismiss the card document keyboard")
-        toolbar.items = [.flexibleSpace(), done]
+        let hideKeyboard = UIBarButtonItem(image: UIImage(systemName: "keyboard.chevron.compact.down"),
+            style: .plain, target: view, action: #selector(UIResponder.resignFirstResponder))
+        hideKeyboard.accessibilityIdentifier = "card.dismiss-keyboard"
+        hideKeyboard.accessibilityLabel = NSLocalizedString("Hide keyboard", comment: "Dismiss the card document keyboard")
+        toolbar.items = [.flexibleSpace(), hideKeyboard]
         toolbar.sizeToFit()
         view.inputAccessoryView = toolbar
         view.delegate = context.coordinator

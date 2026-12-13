@@ -21,6 +21,7 @@ struct CardDocumentViewport: ViewModifier {
 struct DirectCardForm: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @Bindable var session: CardEditingSession
     @State private var confirmingRevert = false
     @State private var sourceMode = false
@@ -65,7 +66,7 @@ struct DirectCardForm: View {
                 }
             }
             Section {
-                Text(session.loadFailed ? "Retained draft unavailable" : session.pending.confirmed != nil ? "Saved; local cleanup pending" : session.unresolvedOperation ? "Outcome unconfirmed" : session.dirty ? "Local draft" : "Saved")
+                Text(session.editingStatus)
                     .accessibilityIdentifier("card.editing-state")
                 if session.latest.isBlocked {
                     Label("Blocked", systemImage: "hand.raised").accessibilityIdentifier("card.blocked")
@@ -110,11 +111,13 @@ struct DirectCardForm: View {
                 NativeCardDocumentEditor(document: Binding(
                     get: { session.pending.draft.canonicalSource },
                     set: { source in
-                        session.pending.draft.setDocument(source)
+                        session.setDocument(source)
                         focusLine = nil
                     }
-                ), sourceMode: sourceMode, isEditable: !frozen, focusLine: focusLine)
-                .disabled(frozen)
+                ), sourceMode: sourceMode, isEditable: !session.textLocked, focusLine: focusLine,
+                    onCompositionChange: { session.setComposing($0) })
+                .id(ObjectIdentifier(session))
+                .disabled(session.textLocked)
                 .id("card.document-editor")
             }
             ForEach(CardDraftField.allCases.filter { session.conflicts.contains($0) }, id: \.self) { field in
@@ -141,12 +144,12 @@ struct DirectCardForm: View {
         }
         .modifier(CardDocumentViewport())
         .onChange(of: session.findings) { _, next in
-            if !next.isEmpty { scroll.scrollTo("card.findings", anchor: .top) }
+            if !next.isEmpty && session.pending.autosaveRequested != true { scroll.scrollTo("card.findings", anchor: .top) }
         }
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle(session.latest.title)
         .navigationBarTitleDisplayMode(.inline)
-        .navigationBarBackButtonHidden(session.busy || session.persistenceFailed)
+        .navigationBarBackButtonHidden((session.busy && !session.savingText) || session.persistenceFailed)
         .toolbar {
             ToolbarItem(placement: .principal) {
                 Menu {
@@ -194,14 +197,23 @@ struct DirectCardForm: View {
             }
             ToolbarItem(placement: .cancellationAction) {
                 Button("Close") { session.persist(); if !session.persistenceFailed { dismiss() } }
-                    .disabled(session.busy || session.persistenceFailed)
+                    .disabled((session.busy && !session.savingText) || session.persistenceFailed)
             }
         }
         .confirmationDialog("Revert local edits to the latest saved Card? No server write will be undone.", isPresented: $confirmingRevert, titleVisibility: .visible) {
             Button("Revert local edits", role: .destructive) { Task { await session.revert() } }
         }
-        .onChange(of: session.pending.draft) { _, _ in session.edited() }
-        .onDisappear { session.persist() }
+        .task(id: scenePhase) {
+            if scenePhase == .active { await session.followChanges() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { session.flushAutosave() }
+        }
+        .onDisappear {
+            session.setComposing(false)
+            session.persist()
+            session.flushAutosave()
+        }
     }
 }
 

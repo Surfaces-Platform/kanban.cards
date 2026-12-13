@@ -43,6 +43,7 @@ struct CardEditor: View {
                         cardEditingDisabled: cardEditingDisabled, additionalContent: additionalContent,
                         additionalContentFocusRequest: additionalContentFocusRequest,
                         headerLeadingContent: headerLeadingContent, headerTrailingContent: headerTrailingContent)
+                        .id(ObjectIdentifier(editingSession))
                 } else {
                     ProgressView("Opening Card")
                 }
