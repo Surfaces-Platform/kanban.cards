@@ -70,6 +70,10 @@ private final class NativeDocumentRuntime: NSObject, @unchecked Sendable {
         }
     }
 
+    func endEditingSession(_ session: String) {
+        _ = withValue("endSession", [session]) { $0.toBool() }
+    }
+
     func string(_ name: String, _ args: [Any]) -> String? {
         withValue(name, args) { $0.isString ? $0.toString() : nil }
     }
@@ -124,16 +128,18 @@ enum NativeCardDocumentCodec {
             ?? [.init(ruleId: "document.unavailable", field: "document", line: 1, message: "The document could not be checked.")]
     }
 
-    static func rendering(_ document: String) -> NativeDocumentRendering {
-        NativeDocumentRuntime.shared.decode("rendering", [document], as: NativeDocumentRendering.self)
+    static func endEditingSession(_ id: String) { NativeDocumentRuntime.shared.endEditingSession(id) }
+
+    static func rendering(_ document: String, session: String = "") -> NativeDocumentRendering {
+        NativeDocumentRuntime.shared.decode("rendering", [document, session], as: NativeDocumentRendering.self)
             ?? .init(raw: true, runs: [.init(text: document)])
     }
 
-    static func formatting(_ source: String, range: NSRange, style: String) -> String? {
-        NativeDocumentRuntime.shared.string("formatting", [source, range.location, NSMaxRange(range), style])
+    static func formatting(_ source: String, range: NSRange, style: String, session: String = "") -> String? {
+        NativeDocumentRuntime.shared.string("formatting", [source, range.location, NSMaxRange(range), style, session])
     }
 
-    static func edit(_ source: String, range: NSRange, replacement: String) -> NativeDocumentEdit? {
-        NativeDocumentRuntime.shared.decode("editing", [source, range.location, NSMaxRange(range), replacement], as: NativeDocumentEdit.self)
+    static func edit(_ source: String, range: NSRange, replacement: String, session: String = "") -> NativeDocumentEdit? {
+        NativeDocumentRuntime.shared.decode("editing", [source, range.location, NSMaxRange(range), replacement, session], as: NativeDocumentEdit.self)
     }
 }

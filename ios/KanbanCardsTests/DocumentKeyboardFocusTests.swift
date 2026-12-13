@@ -70,8 +70,21 @@ final class DocumentKeyboardFocusTests: XCTestCase {
         try await waitUntil { view.isFirstResponder }
         XCTAssertEqual(view.accessibilityTraits, focusedTraits)
         view.selectedRange = .init(location: 0, length: 0)
-        view.insertText("First")
-        try await waitUntil { draft.document.hasPrefix("# First") && view.isFirstResponder }
+        for character in "Finish this Card" { view.insertText(String(character)) }
+        XCTAssertEqual(draft.document, "# Finish this Card")
+        XCTAssertEqual(view.text, "Finish this Card\n")
+        view.insertText("\n")
+        XCTAssertEqual(draft.document, "# Finish this Card")
+        XCTAssertEqual(view.text, "Finish this Card\n")
+        XCTAssertEqual(view.selectedRange, NSRange(location: "Finish this Card\n".utf16.count, length: 0))
+        var body = ""
+        for character in "Writing worth keeping." {
+            view.insertText(String(character))
+            body.append(character)
+            XCTAssertEqual(view.text, "Finish this Card\n" + body)
+            XCTAssertEqual(draft.document, "# Finish this Card\n\n" + body)
+        }
+        XCTAssertTrue(view.isFirstResponder)
 
         draft.sourceMode = true
         try await waitUntil { view.accessibilityIdentifier == "card.source" && view.isFirstResponder }

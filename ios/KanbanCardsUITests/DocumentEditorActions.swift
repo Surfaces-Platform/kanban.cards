@@ -12,9 +12,8 @@ enum DocumentEditorActions {
         if next.exists && next.isHittable { next.tap() }
     }
 
-    static func dismissDocumentKeyboard(in app: XCUIApplication) {
+    static func dismissKeyboard(_ done: XCUIElement, in app: XCUIApplication) {
         dismissKeyboardIntroduction(in: app)
-        let done = app.buttons["card.dismiss-keyboard"].firstMatch
         XCTAssertTrue(done.waitForExistence(timeout: 5), app.debugDescription)
         done.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), app.debugDescription)

@@ -32,9 +32,17 @@ final class CreationFlowTests: XCTestCase {
                 "Description should be available before optional metadata.")
             assertFieldFitsItsRow(kind.bodyID, in: app)
             if kind == .card {
-                let available = app.frame.maxY - app.navigationBars.firstMatch.frame.maxY
-                XCTAssertGreaterThan(bodyField(kind, in: app).frame.height, available / 2,
-                    "An open Card document should use most of the visible page.")
+                let editor = bodyField(kind, in: app)
+                let form = app.collectionViews.containing(.textView, identifier: kind.bodyID).firstMatch
+                let fillsPage = NSPredicate { _, _ in
+                    guard form.exists, editor.exists else { return false }
+                    let visible = form.frame.intersection(app.frame)
+                    let writingArea = visible.maxY - max(visible.minY, editor.frame.minY)
+                    return writingArea > 0 && editor.frame.height > writingArea / 2
+                }
+                XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: fillsPage, object: nil)],
+                                              timeout: 5), .completed,
+                    "The open document should use most of its Form. Editor: \(editor.frame), Form: \(form.frame)")
                 XCTAssertFalse(app.buttons["More details"].exists)
                 XCTAssertFalse(app.staticTexts["Next actor"].isHittable)
             }
@@ -260,9 +268,9 @@ final class CreationFlowTests: XCTestCase {
                 DocumentEditorActions.assertBody("", in: app)
             } else {
                 replace(titleField(kind, in: app), with: "")
-                assertEditableValue(titleField(kind, in: app), equals: "", phase: "Erased title")
+                assertEditableValue(kind.titleID, equals: "", phase: "Erased title")
                 replace(bodyField(kind, in: app), with: "")
-                assertEditableValue(bodyField(kind, in: app), equals: "", phase: "Erased description")
+                assertEditableValue(kind.bodyID, equals: "", phase: "Erased description")
             }
             assertFresh(kind, in: app)
             cancel(in: app)
@@ -357,12 +365,23 @@ final class CreationFlowTests: XCTestCase {
         let disclosure = app.buttons["Markdown source"]
         reveal(disclosure, in: app)
         disclosure.tap()
-        let preview = app.descendants(matching: .any).matching(identifier: "recovery.markdown-source").firstMatch
-        XCTAssertTrue(preview.waitForExistence(timeout: 5), app.debugDescription)
-        let previewSource = preview.value as? String ?? preview.label
-        XCTAssertTrue(previewSource.contains("team: Studio"))
-        XCTAssertTrue(previewSource.contains("review_reference: \"Q4-27\" # retained by the author"))
-        XCTAssertTrue(previewSource.hasSuffix("Review every saved detail before copying."))
+        let expectedSource = """
+            ---
+            team: Studio
+            review_reference: "Q4-27" # retained by the author
+            next_actor: agent
+            priority: High
+            next_action: Review the saved plan
+            blocker: Waiting for approval
+            ---
+            # Card with saved details
+
+            Review every saved detail before copying.
+            """
+        let preview = app.descendants(matching: .any).matching(identifier: "recovery.markdown-source")
+            .matching(NSPredicate(format: "value == %@", expectedSource)).firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(Array((preview.value as? String ?? "").utf8), Array(expectedSource.utf8))
         disclosure.tap()
         attach(app, named: "Saved Card preview discloses all copied details")
         let copy = app.buttons["recovery.copy"]
@@ -372,7 +391,7 @@ final class CreationFlowTests: XCTestCase {
         DocumentEditorActions.assertTitle("Card with saved details", in: app)
         DocumentEditorActions.assertBody("Review every saved detail before copying.", in: app)
         let source = DocumentEditorActions.showSource(in: app).value as? String ?? ""
-        XCTAssertEqual(Array(source.utf8), Array(previewSource.utf8))
+        XCTAssertEqual(Array(source.utf8), Array(expectedSource.utf8))
         attach(app, named: "Copied Card retains the details shown in its preview")
     }
 
@@ -664,9 +683,10 @@ final class CreationFlowTests: XCTestCase {
         for _ in 0..<10 {
             if element.exists && element.isHittable { return }
             DocumentEditorActions.dismissKeyboardIntroduction(in: app)
-            let done = app.buttons["card.dismiss-keyboard"].firstMatch
+            let done = app.buttons.matching(NSPredicate(format: "identifier IN %@",
+                ["card.dismiss-keyboard", "project.dismiss-keyboard"])).firstMatch
             if done.exists && done.isHittable {
-                DocumentEditorActions.dismissDocumentKeyboard(in: app)
+                DocumentEditorActions.dismissKeyboard(done, in: app)
                 continue
             }
             // Scroll the Form gutter. A drag inside a long card scrolls the
@@ -685,6 +705,7 @@ final class CreationFlowTests: XCTestCase {
     private func replace(
         _ field: XCUIElement, with value: String, pacedTyping: Bool = false
     ) {
+        let identifier = field.identifier
         field.tap()
         if let app = runningApp { DocumentEditorActions.dismissKeyboardIntroduction(in: app) }
         let existing = field.value as? String ?? ""
@@ -717,7 +738,7 @@ final class CreationFlowTests: XCTestCase {
             }
             selectAll.tap()
             field.typeText(XCUIKeyboardKey.delete.rawValue)
-            assertEditableValue(field, equals: "", phase: "Select All and Delete")
+            assertEditableValue(identifier, equals: "", phase: "Select All and Delete")
         }
         if pacedTyping {
             // Keep the label/layout test deterministic on loaded hosted simulators.
@@ -726,25 +747,22 @@ final class CreationFlowTests: XCTestCase {
         } else if !value.isEmpty {
             field.typeText(value)
         }
-        assertEditableValue(field, equals: value, phase: "Replacement")
+        assertEditableValue(identifier, equals: value, phase: "Replacement")
     }
 
-    private func assertEditableValue(_ field: XCUIElement, equals expected: String, phase: String) {
-        let matchesValue = NSPredicate { _, _ in
-            let value = field.value as? String ?? ""
-            return value == expected || (expected.isEmpty && value == field.placeholderValue)
-        }
-        let matches = XCTWaiter.wait(
-            for: [XCTNSPredicateExpectation(predicate: matchesValue, object: nil)], timeout: 5
-        ) == .completed
-        let actual = field.value as? String ?? ""
-        if !matches, let app = runningApp {
-            attach(app, named: "\(phase) failed for \(field.identifier)")
-        }
-        XCTAssertTrue(
-            matches,
-            "\(phase) for \(field.identifier): expected \(String(reflecting: expected)); found \(String(reflecting: actual))."
-        )
+    private func assertEditableValue(_ identifier: String, equals expected: String, phase: String) {
+        guard let app = runningApp else { XCTFail("The application must be running."); return }
+        // A vertically growing SwiftUI TextField can replace its underlying accessible element.
+        let fields = app.descendants(matching: .any).matching(identifier: identifier)
+        let value = expected.isEmpty
+            ? NSPredicate(format: "value == nil OR value == %@ OR value == placeholderValue", "")
+            : NSPredicate(format: "value == %@", expected)
+        if fields.matching(value).firstMatch.waitForExistence(timeout: 8) { return }
+        let current = fields.firstMatch
+        let actual = current.exists ? current.value as? String : nil
+        if current.exists && (actual == expected || (expected.isEmpty && (actual == nil || actual == current.placeholderValue))) { return }
+        attach(app, named: "\(phase) failed for \(identifier)")
+        XCTFail("\(phase) for \(identifier): expected \(String(reflecting: expected)); found \(String(reflecting: actual)).")
     }
 
     private func assertValue(_ field: XCUIElement, equals value: String) {

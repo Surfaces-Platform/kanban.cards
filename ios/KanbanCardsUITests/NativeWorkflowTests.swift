@@ -72,7 +72,7 @@ final class NativeWorkflowTests: XCTestCase {
         DocumentEditorActions.replaceSource("# Only in this running app", in: app)
         XCTAssertFalse(app.buttons["Close"].isEnabled)
         title.tap()
-        DocumentEditorActions.dismissDocumentKeyboard(in: app)
+        DocumentEditorActions.dismissKeyboard(app.buttons["card.dismiss-keyboard"].firstMatch, in: app)
         // Recovery controls precede the fields. The old generic reveal helper
         // scrolled past them toward the end of the Form when they were hidden.
         reveal(app.buttons["Copy draft"], in: app, towardTop: true)
@@ -123,9 +123,15 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertTrue(title.waitForExistence(timeout: 5))
         title.coordinate(withNormalizedOffset: CGVector(dx: 0.10, dy: 0.035)).tap()
         DocumentEditorActions.dismissKeyboardIntroduction(in: app)
-        title.typeText("New work")
+        let body = "Write the next paragraph."
+        title.typeText("New work\n" + body)
+        DocumentEditorActions.assertBody(body, in: app)
         app.buttons["Create"].tap()
-        XCTAssertTrue(app.staticTexts["New work"].waitForExistence(timeout: 5))
+        let saved = app.staticTexts["New work"].firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: 5))
+        saved.tap()
+        DocumentEditorActions.assertTitle("New work", in: app)
+        DocumentEditorActions.assertBody(body, in: app)
     }
 
     func testUnreadCreationDraftsDoNotBlockNewFormsAfterRelaunch() throws {

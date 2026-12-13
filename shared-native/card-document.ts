@@ -42,15 +42,17 @@ interface Page {
   runs: Run[];
   title: string;
   body: MarkdownBody;
+  doc: RichNode;
   offsets: number[];
   prefixes: Array<{ start: number; end: number; kind: string }>;
 }
 
-function pageFor(source: string): Page {
+function pageFor(source: string, existing?: { body: MarkdownBody; doc: RichNode }): Page {
   const envelope = parseCardDocument(source, { draft: true });
   const title = source.slice(envelope.titleStart, envelope.titleEnd)
     .replace(/&(?:amp|#13|#10);/g, entity => entity === "&amp;" ? "&" : entity === "&#13;" ? "\r" : "\n");
-  const body = new MarkdownBody(envelope.body);
+  const body = existing?.body ?? new MarkdownBody(envelope.body, { editableWhitespace: true });
+  const doc = existing?.doc ?? body.doc;
   const runs: Run[] = [{ text: title, role: "title" }, { text: "\n" }];
   // Map each visible UTF-16 boundary, the units used by TextKit, to a ProseMirror position.
   // Marker glyphs and block separators are presentation rather than editable Markdown bytes.
@@ -110,18 +112,32 @@ function pageFor(source: string): Page {
       read(child, childPos, prefix, quoted || node.type.name === "blockquote");
     });
   }
-  read(body.doc, -1, [], false);
-  return { text: runs.map(run => run.text).join(""), runs, title, body, offsets, prefixes };
+  read(doc, -1, [], false);
+  return { text: runs.map(run => run.text).join(""), runs, title, body, doc, offsets, prefixes };
 }
 
-let last: { source: string; page: Page } | undefined;
-function current(source: string): Page {
-  if (last?.source !== source) last = { source, page: pageFor(source) };
-  return last!.page;
+// As on the web, serialize each change against the original Markdown and keep
+// the live editor tree. Re-parsing on every keystroke drops trailing spaces and
+// empty paragraphs before the user can finish entering them.
+const sessions = new Map<string, { source: string; page: Page }>();
+export function endSession(session: string): boolean { return sessions.delete(session); }
+
+function current(source: string, session: string): Page {
+  const previous = sessions.get(session);
+  if (previous?.source === source) return previous.page;
+  const page = pageFor(source);
+  sessions.set(session, { source, page });
+  return page;
 }
 
-export function rendering(source: string) {
-  try { return { raw: false, runs: current(source).runs }; }
+function remember(source: string, session: string, body: MarkdownBody, doc: RichNode): Page {
+  const page = pageFor(source, { body, doc });
+  sessions.set(session, { source, page });
+  return page;
+}
+
+export function rendering(source: string, session = "") {
+  try { return { raw: false, runs: current(source, session).runs }; }
   catch (error) {
     if (!(error instanceof CardDocumentError)) throw error;
     return { raw: true, runs: [{ text: source }] };
@@ -138,8 +154,8 @@ function physicalPosition(page: Page, pos: number) {
 
 function editBody(page: Page, start: number, end: number, replacement: string) {
   const body = page.body;
-  const schema = body.doc.type.schema;
-  let state = EditorState.create({ doc: body.doc });
+  const schema = page.doc.type.schema;
+  let state = EditorState.create({ doc: page.doc });
   const apply = (transaction: typeof state.tr) => { state = state.apply(transaction); };
   const prefix = page.prefixes.find(item => start >= item.start && end <= item.end && start < end);
   const from = page.offsets[start], to = page.offsets[end];
@@ -179,8 +195,8 @@ function editBody(page: Page, start: number, end: number, replacement: string) {
       const heading = /^(#{1,6}) $/.exec(text);
       const ordered = /^(\d+)\. $/.exec(text);
       const command = heading ? setBlockType(schema.nodes.heading, {level: heading[1].length})
-        : /^[-*+] $/.test(text) ? wrapInList(schema.nodes.bullet_list)
-        : ordered ? wrapInList(schema.nodes.ordered_list, { order: Number(ordered[1]) })
+        : /^[-*+] $/.test(text) ? wrapInList(schema.nodes.bullet_list, { tight: true })
+        : ordered ? wrapInList(schema.nodes.ordered_list, { order: Number(ordered[1]), tight: true })
         : text === "> " ? wrapIn(schema.nodes.blockquote) : undefined;
       if (command) {
         const clear = state.apply(state.tr.delete(cursor.start(), cursor.pos));
@@ -188,7 +204,7 @@ function editBody(page: Page, start: number, end: number, replacement: string) {
       }
     }
   }
-  return { body: body.write(state.doc), caret: state.selection.to };
+  return { body: body.write(state.doc), doc: state.doc, caret: state.selection.to };
 }
 
 function setTitle(source: string, title: string): string {
@@ -211,14 +227,18 @@ function setBody(source: string, body: string) {
   return updateCardDocument(source, { body });
 }
 
-export function editing(source: string, start: number, end: number, inserted: string) {
-  const page = current(source);
+export function editing(source: string, start: number, end: number, inserted: string, session = "") {
+  const page = current(source, session);
+  function retitle(document: string, caret: number) {
+    remember(document, session, page.body, page.doc);
+    return { document, caret };
+  }
   const titleEnd = page.title.length, bodyStart = titleEnd + 1;
   if (start < 0 || start > end || end > page.text.length) throw Error("Invalid document selection.");
   const replacement = inserted.replace(/\r\n?/g, "\n");
   if (start <= titleEnd) {
     if (end <= titleEnd && !replacement.includes("\n")) {
-      return { document: setTitle(source, page.title.slice(0,start) + replacement + page.title.slice(end)), caret: start + replacement.length };
+      return retitle(setTitle(source, page.title.slice(0,start) + replacement + page.title.slice(end)), start + replacement.length);
     }
     if (end <= titleEnd) {
       const parts = replacement.split("\n");
@@ -226,35 +246,38 @@ export function editing(source: string, start: number, end: number, inserted: st
       const insertedBody = parts.join("\n");
       const tail = insertedBody + page.title.slice(end);
       const next = setTitle(source, title);
-      if (!tail) return { document: next, caret: title.length + 1 };
+      if (!tail) return retitle(next, title.length + 1);
       const oldBody = parseCardDocument(source, { draft: true }).body;
       const newline = source.includes("\r\n") ? "\r\n" : "\n";
       const document = setBody(next, tail.replace(/\n/g, newline) + (oldBody ? newline.repeat(2) + oldBody : ""));
-      return { document, caret: Math.min(title.length + 1 + insertedBody.length, current(document).text.length) };
+      return { document, caret: Math.min(title.length + 1 + insertedBody.length, current(document, session).text.length) };
     }
     const titlePart = page.title.slice(0,start) + replacement + (end <= titleEnd ? page.title.slice(end) : "");
     const separator = titlePart.indexOf("\n");
     const title = separator < 0 ? titlePart : titlePart.slice(0,separator);
     const next = setTitle(source, title);
-    if (separator < 0 && end === bodyStart && !replacement) return { document: next, caret: title.length };
+    if (separator < 0 && end === bodyStart && !replacement) return retitle(next, title.length);
     const result = editBody(page, 0, Math.max(0, end-bodyStart), separator < 0 ? "" : titlePart.slice(separator+1));
     const document = setBody(next, result.body);
-    return { document, caret: separator < 0 ? title.length : physicalPosition(current(document), result.caret) };
+    const edited = remember(document, session, page.body, result.doc);
+    return { document, caret: separator < 0 ? title.length : physicalPosition(edited, result.caret) };
   }
   const result = editBody(page, start-bodyStart, end-bodyStart, replacement);
   const document = setBody(source, result.body);
-  return { document, caret: physicalPosition(current(document), result.caret) };
+  return { document, caret: physicalPosition(remember(document, session, page.body, result.doc), result.caret) };
 }
 
-export function formatting(source: string, start: number, end: number, style: string): string {
+export function formatting(source: string, start: number, end: number, style: string, session = ""): string {
   if (style !== "strong" && style !== "em") return source;
-  const page = current(source);
+  const page = current(source, session);
   const first = page.title.length + 1;
   if (start < first || start >= end || end > page.text.length) return source;
   const body = page.body;
-  const selection = TextSelection.between(body.doc.resolve(page.offsets[start-first]), body.doc.resolve(page.offsets[end-first]));
+  const selection = TextSelection.between(page.doc.resolve(page.offsets[start-first]), page.doc.resolve(page.offsets[end-first]));
   if (selection.empty) return source;
-  let state = EditorState.create({ doc: body.doc, selection });
+  let state = EditorState.create({ doc: page.doc, selection });
   toggleMark(state.schema.marks[style])(state, tr => { state = state.apply(tr); });
-  return setBody(source, body.write(state.doc));
+  const document = setBody(source, body.write(state.doc));
+  remember(document, session, body, state.doc);
+  return document;
 }

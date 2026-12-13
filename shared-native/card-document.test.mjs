@@ -98,3 +98,55 @@ test("native selected-text formatting toggles a mark and preserves frontmatter a
   assert.equal(codec.formatting(bold, at, at + 5, "strong"),source);
   assert.equal(codec.formatting(source, 0, 2, "em"),source);
 });
+
+test("each native key preserves the exact title, Return, and every space between words", () => {
+  const session = "typing";
+  const visible = source => codec.rendering(source, session).runs.map(run => run.text).join("");
+  let source = "# ", caret = 0;
+  function type(key) {
+    const next = codec.editing(source, caret, caret, key, session);
+    source = next.document;
+    caret = next.caret;
+  }
+  for (const key of "Finish this Card") type(key);
+  assert.equal(source, "# Finish this Card");
+  assert.equal(visible(source), "Finish this Card\n");
+  type("\n");
+  assert.equal(caret, "Finish this Card\n".length);
+  let body = "";
+  for (const key of "Writing worth  keeping. ") {
+    type(key);
+    body += key;
+    assert.equal(source, "# Finish this Card\n\n" + body);
+    assert.equal(visible(source), "Finish this Card\n" + body);
+    assert.equal(caret, visible(source).length);
+  }
+  type("\n");
+  for (const key of "Next line") type(key);
+  assert.equal(source, "# Finish this Card\n\nWriting worth  keeping. \n\nNext line");
+  assert.equal(visible(source), "Finish this Card\nWriting worth  keeping. \nNext line");
+  codec.endSession(session);
+});
+
+test("interleaved and reopened native editors retain pending spaces and verbatim existing Markdown", () => {
+  const base = '---\r\nteam: QA\r\nx: [1, 2] # keep\r\n---\r\n# Notes\r\n\r\nHard  \r\nbreak with [notes][n].\r\n\r\n- Final word\r\n\r\n[n]: /docs\r\n';
+  const view = (source, session) => codec.rendering(source, session).runs.map(r => r.text).join("");
+  const hardBreak = view(base, "hard-break").indexOf("break");
+  const pastBreak = codec.editing(base, hardBreak, hardBreak + "break".length, "return", "hard-break");
+  assert.equal(pastBreak.document, base.replace("break with", "return with"));
+  codec.endSession("hard-break");
+  const caret = view(base, "a").indexOf("Final word") + "Final word".length;
+  let first = codec.editing(base, caret, caret, " ", "a");
+  assert.equal(first.document, base.replace("Final word", "Final word "));
+  const other = codec.editing("# Other\n\nUnrelated", 5, 5, " title", "b");
+  assert.equal(view(other.document, "b"), "Other title\nUnrelated");
+  let next = codec.editing(first.document, first.caret, first.caret, "new", "a");
+  assert.equal(next.document, base.replace("Final word", "Final word new"));
+  codec.endSession("a");
+  const reopened = view(first.document, "a");
+  assert.match(reopened, /Final word $/);
+  next = codec.editing(first.document, reopened.length, reopened.length, "week", "a");
+  assert.equal(next.document, base.replace("Final word", "Final word week"));
+  codec.endSession("a");
+  codec.endSession("b");
+});

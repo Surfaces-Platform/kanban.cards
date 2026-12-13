@@ -10,6 +10,7 @@ private struct CreationTextField: View {
     let label: String
     @Binding var text: String
     let identifier: String
+    let focus: FocusState<String?>.Binding
     var required = false
     var multiline = false
 
@@ -20,6 +21,7 @@ private struct CreationTextField: View {
                     "", text: $text, prompt: Text(required ? "Required" : "Optional"),
                     axis: .vertical
                 )
+                .focused(focus, equals: identifier)
                 .lineLimit(3...8).accessibilityLabel(label).accessibilityIdentifier(identifier)
             } header: {
                 Text(label).accessibilityIdentifier("\(identifier)-label")
@@ -27,6 +29,7 @@ private struct CreationTextField: View {
         } else {
             LabeledContent {
                 TextField("", text: $text, prompt: Text(required ? "Required" : "Optional"))
+                    .focused(focus, equals: identifier)
                     .accessibilityLabel(label).accessibilityIdentifier(identifier)
             } label: {
                 Text(label).accessibilityIdentifier("\(identifier)-label")
@@ -218,11 +221,13 @@ struct NewCardEditor: View {
 
 struct NewProjectEditor: View {
     @Environment(AppModel.self) private var model
+    @FocusState private var focusedField: String?
     let workspace: Workspace
     var body: some View {
         CreationEditor(
             workspace: workspace, projectID: "new", resourceKey: "project:\(workspace.id):new",
             initial: PendingProjectDraft(draft: ProjectDraft(), key: UUID().uuidString),
+            dismissKeyboard: { focusedField = nil },
             save: { pending in
                 _ = try await model.saveProject(
                     pending.submitted ?? pending.draft, in: workspace, key: pending.key)
@@ -230,12 +235,12 @@ struct NewProjectEditor: View {
         ) { pending in
             Section {
                 CreationTextField(
-                    label: "Name", text: pending.draft.name, identifier: "project-name",
+                    label: "Name", text: pending.draft.name, identifier: "project-name", focus: $focusedField,
                     required: true)
             }
             CreationTextField(
                 label: "Description", text: pending.draft.description,
-                identifier: "project-description", multiline: true)
+                identifier: "project-description", focus: $focusedField, multiline: true)
         }
     }
 }
@@ -259,6 +264,7 @@ private struct CreationEditor<Payload: CreationPayload, Fields: View>: View {
     let resourceKey: String
     var readOnly = false
     var normalize: (Payload) -> Payload
+    let dismissKeyboard: (() -> Void)?
     let sourceAction: (title: String, perform: () -> Void)?
     let repair: ((NativeCardDocumentFinding) -> Void)?
     let previewDetails: (Payload) -> [CreationPreviewDetail]
@@ -285,6 +291,7 @@ private struct CreationEditor<Payload: CreationPayload, Fields: View>: View {
     init(
         workspace: Workspace, projectID: String, resourceKey: String, initial: Payload,
         readOnly: Bool = false, normalize: @escaping (Payload) -> Payload = { $0 },
+        dismissKeyboard: (() -> Void)? = nil,
         sourceAction: (title: String, perform: () -> Void)? = nil,
         repair: ((NativeCardDocumentFinding) -> Void)? = nil,
         previewDetails: @escaping (Payload) -> [CreationPreviewDetail] = { _ in [] },
@@ -296,6 +303,7 @@ private struct CreationEditor<Payload: CreationPayload, Fields: View>: View {
         self.resourceKey = resourceKey
         self.readOnly = readOnly
         self.normalize = normalize
+        self.dismissKeyboard = dismissKeyboard
         self.sourceAction = sourceAction
         self.repair = repair
         self.previewDetails = previewDetails
@@ -405,6 +413,13 @@ private struct CreationEditor<Payload: CreationPayload, Fields: View>: View {
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle("New \(Payload.itemName)")
         .toolbar {
+            if let dismissKeyboard {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done", action: dismissKeyboard)
+                        .accessibilityIdentifier("project.dismiss-keyboard")
+                }
+            }
             if let sourceAction {
                 ToolbarItem(placement: .secondaryAction) {
                     Button(sourceAction.title, action: sourceAction.perform)
@@ -502,6 +517,8 @@ private struct CreationEditor<Payload: CreationPayload, Fields: View>: View {
                                         Text(verbatim: source)
                                             .font(.body.monospaced())
                                             .textSelection(.enabled)
+                                            .accessibilityLabel("Saved Markdown source")
+                                            .accessibilityValue(Text(verbatim: source))
                                             .accessibilityIdentifier("recovery.markdown-source")
                                     }
                                 }
@@ -654,6 +671,7 @@ private struct CreationEditor<Payload: CreationPayload, Fields: View>: View {
             return
         }
         guard pending.canCreate || pending.requestWasSent else { return }
+        dismissKeyboard?()
         findings = []
         checkingSave = pending.requestWasSent
         errorMessage = nil

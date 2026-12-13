@@ -49,6 +49,24 @@ final class NativeCardDocumentEditorTests: XCTestCase {
         XCTAssertEqual(readOnly.string, "After\nA bold word.")
     }
 
+    func testTypingAtParagraphEndPreservesEverySpace() throws {
+        let prefix = "---\r\nteam: Studio\r\ncustom: untouched\r\n---\r\n# Check\r\n\r\n"
+        var document = prefix + "Write"
+        let host = NSHostingView(rootView: NativeCardDocumentEditor(
+            document: Binding(get: { document }, set: { document = $0 }), sourceMode: false))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 350),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        let view = try XCTUnwrap(textView(in: host))
+        view.setSelectedRange(NSRange(location: (view.string as NSString).length, length: 0))
+        for character in " each word here." {
+            view.insertText(String(character), replacementRange: view.selectedRange())
+        }
+        XCTAssertEqual(view.string, "Check\nWrite each word here.")
+        XCTAssertEqual(Array(document.utf8), Array((prefix + "Write each word here.").utf8))
+    }
+
     private func textView(in view: NSView) -> NSTextView? {
         if let text = view as? NSTextView { return text }
         for child in view.subviews {

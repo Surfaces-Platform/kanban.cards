@@ -114,6 +114,13 @@ private final class DocumentTextView: UITextView {
     private var formatter: DocumentTextCoordinator? { delegate as? DocumentTextCoordinator }
     @objc private func boldSelection() { formatter?.format("strong") }
     @objc private func italicSelection() { formatter?.format("em") }
+    override func insertText(_ text: String) {
+        // The title/body separator is already visible. Return at the title's end
+        // moves the insertion point to the body before UIKit can insert a second newline.
+        if text == "\n", formatter?.advanceFromTitle(selectedRange) == true { return }
+        super.insertText(text)
+    }
+
     override var keyCommands: [UIKeyCommand]? {
         guard formatter?.canFormat == true else { return super.keyCommands }
         return (super.keyCommands ?? []) + [
@@ -144,6 +151,9 @@ private struct DocumentTextSurface {
 private final class DocumentTextCoordinator: NSObject {
     var host: DocumentTextSurface
     weak var view: DocumentTextView?
+    private let sessionID = UUID().uuidString
+    deinit { NativeCardDocumentCodec.endEditingSession(sessionID) }
+
     private var source: String?
     private var visible = ""
     private var raw = false
@@ -199,7 +209,7 @@ private final class DocumentTextCoordinator: NSObject {
 
     private func presentation(_ document: String) -> (text: NSAttributedString, raw: Bool) {
         let model = host.sourceMode ? NativeDocumentRendering(raw: true, runs: [.init(text: document)])
-            : NativeCardDocumentCodec.rendering(document)
+            : NativeCardDocumentCodec.rendering(document, session: sessionID)
         let buffer = NSMutableAttributedString()
         for run in model.runs { buffer.append(NSAttributedString(string: run.text, attributes: attributes(run, raw: model.raw))) }
         return (buffer, model.raw)
@@ -272,13 +282,22 @@ private final class DocumentTextCoordinator: NSObject {
         if model.text.length == 0 { view.typingAttributes = attributes(.init(text: ""), raw: model.raw) }
     }
 
+    func advanceFromTitle(_ range: NSRange) -> Bool {
+        guard host.editable, !raw, let view, !view.composing, range.length == 0,
+              let end = visible.firstIndex(of: "\n"), range.location == end.utf16Offset(in: visible) else { return false }
+        let bodyStart = NSRange(location: range.location + 1, length: 0)
+        view.selectionRange = bodyStart
+        view.scrollRangeToVisible(bodyStart)
+        return true
+    }
+
     func shouldEdit(_ range: NSRange, with replacement: String) -> Bool {
         guard !changing, let view, let source, host.editable else { return false }
         guard NSMaxRange(range) <= (visible as NSString).length else { return true }
         pending = nil
         previousSelection = view.selectionRange
         if raw || view.composing { return true }
-        guard let edit = NativeCardDocumentCodec.edit(source, range: range, replacement: replacement) else { return false }
+        guard let edit = NativeCardDocumentCodec.edit(source, range: range, replacement: replacement, session: sessionID) else { return false }
         let proposed = (visible as NSString).replacingCharacters(in: range, with: replacement)
         let model = presentation(edit.document)
         if proposed.utf8.elementsEqual(model.text.string.utf8) {
@@ -299,7 +318,7 @@ private final class DocumentTextCoordinator: NSObject {
 
     func format(_ style: String) {
         guard canFormat, let view, let source,
-              let updated = NativeCardDocumentCodec.formatting(source, range: view.selectionRange, style: style),
+              let updated = NativeCardDocumentCodec.formatting(source, range: view.selectionRange, style: style, session: sessionID),
               !source.utf8.elementsEqual(updated.utf8) else { return }
         restore(updated, selection: view.selectionRange)
     }
@@ -349,8 +368,8 @@ private final class DocumentTextCoordinator: NSObject {
         } else {
             // Dictation, undo, accessibility replacements and marked text may arrive
             // through TextKit without a single should-change range.
-            let change = Self.change(from: visible, to: text)
-            edit = NativeCardDocumentCodec.edit(source, range: change.range, replacement: change.text)
+            let change = Self.change(from: visible, to: text, caret: view.selectionRange.location)
+            edit = NativeCardDocumentCodec.edit(source, range: change.range, replacement: change.text, session: sessionID)
         }
         guard let edit else {
             install(presentation(source), in: view, selection: view.selectionRange)
@@ -369,14 +388,21 @@ private final class DocumentTextCoordinator: NSObject {
         }
     }
 
-    private static func change(from old: String, to new: String) -> (range: NSRange, text: String) {
+    private static func change(from old: String, to new: String, caret: Int) -> (range: NSRange, text: String) {
         let a = Array(old.unicodeScalars), b = Array(new.unicodeScalars)
         var left = 0, aEnd = a.count, bEnd = b.count
-        while left < aEnd && left < bEnd && a[left] == b[left] { left += 1 }
+        // When UIKit has already inserted Return immediately before an existing
+        // newline, the native caret identifies which identical newline was typed.
+        var prefixLength = 0
+        while left < aEnd && left < bEnd && a[left] == b[left] {
+            let width = a[left].value > 0xffff ? 2 : 1
+            guard prefixLength + width <= caret else { break }
+            prefixLength += width
+            left += 1
+        }
         while aEnd > left && bEnd > left && a[aEnd-1] == b[bEnd-1] { aEnd -= 1; bEnd -= 1 }
-        let prefix = String(String.UnicodeScalarView(a[..<left])).utf16.count
         let length = String(String.UnicodeScalarView(a[left..<aEnd])).utf16.count
-        return (NSRange(location: prefix, length: length), String(String.UnicodeScalarView(b[left..<bEnd])))
+        return (NSRange(location: prefixLength, length: length), String(String.UnicodeScalarView(b[left..<bEnd])))
     }
 }
 
@@ -453,7 +479,8 @@ extension DocumentTextSurface: UIViewRepresentable {
 
 extension DocumentTextCoordinator: UITextViewDelegate {
     func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
-        shouldEdit(range, with: text)
+        if text == "\n", advanceFromTitle(range) { return false }
+        return shouldEdit(range, with: text)
     }
     func textViewDidChange(_ textView: UITextView) { changed() }
 

@@ -10,9 +10,10 @@ struct CardDocumentViewport: ViewModifier {
         content
             .environment(\.nativeCardDocumentHeight, editorHeight)
             .onGeometryChange(for: CGFloat.self) { geometry in
-                let insets = geometry.safeAreaInsets
-                let available = geometry.size.height - insets.top - insets.bottom
-                return max(180, (available * 2 / 3).rounded())
+                // NavigationStack and the sheet have already proposed their
+                // keyboard-safe layout to the Form. Subtracting their safe-area
+                // insets here a second time shortens the writing surface.
+                max(180, (geometry.size.height * 2 / 3).rounded())
             } action: { editorHeight = $0 }
     }
 }
