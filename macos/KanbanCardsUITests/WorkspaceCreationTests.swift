@@ -16,8 +16,8 @@ final class WorkspaceCreationTests: XCTestCase {
         attach(board, named: "New Workspace default board")
         attachTree(board, named: "New Workspace default board AX tree")
         board.buttons["board.card.demo-card-homepage"].click()
-        let title = board.textFields["editor.title"]
-        replace(title, with: "Retained Card draft across Workspaces")
+        let title = board.cardDocument
+        title.replaceCardTitle(with: "Retained Card draft across Workspaces")
 
         let sheet = openWorkspaceForm(in: app, board: board)
         replace(sheet.textFields["workspace.name"], with: "Pilot Workspace")
@@ -37,7 +37,7 @@ final class WorkspaceCreationTests: XCTestCase {
         let originalCard = board.buttons["board.card.demo-card-homepage"]
         XCTAssertTrue(originalCard.waitForExistence(timeout: 5))
         originalCard.click()
-        assertValue(board.textFields["editor.title"], equals: "Retained Card draft across Workspaces")
+        board.cardDocument.assertCardTitle("Retained Card draft across Workspaces")
         XCTAssertEqual(app.windows.count, 1)
     }
 

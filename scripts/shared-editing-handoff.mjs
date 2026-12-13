@@ -106,10 +106,16 @@ async function main() {
     return response.json();
   };
   const { project } = await api('/projects', { name: 'Shared saved handoff', description: 'Synthetic VM-only fixture', columns: [{ id: 'next', name: 'Next' }, { id: 'doing', name: 'Doing' }, { id: 'done', name: 'Done' }] });
-  const { card } = await api(`/projects/${project.id}/cards`, { title: 'Initial shared title', body: 'Preserve source\n\n  whitespace.  \n', columnId: 'next', nextActor: 'human', nextAction: 'Review shared data', priority: 'Medium', blockedReason: '' });
+  const checkDocumentHandoff = process.env.KANBAN_NATIVE_DOCUMENT_HANDOFF === '1';
+  const cardContent = checkDocumentHandoff ? {
+    document: ['---', 'team: Research', 'fixture_note: "keep exactly"', '---', '# Native handoff',
+      '', 'Initial paragraph.', '', '- Preserve *this item*.', ''].join('\r\n')
+  } : { title: 'Initial shared title', body: 'Preserve source\n\n  whitespace.  \n',
+    nextActor: 'human', nextAction: 'Review shared data', priority: 'Medium', blockedReason: '' };
+  const { card } = await api(`/projects/${project.id}/cards`, { ...cardContent, columnId: 'next' });
   const cookieText = await createTenantSessionCookie({ providerSubject: ownerId, email: 'synthetic@example.invalid', displayName: 'Synthetic Owner', sessionId: 'synthetic-browser-handoff', rootOrigin: rootUrl, workspaceId: workspace.id, tenantOrigin: workspaceUrl }, secret, true);
   const [cookieName, ...cookieValue] = cookieText.split(';')[0].split('=');
-  const privateConfig = { loopbackUrl, rootUrl, authUrl: `https://${authHost}`, token, expiresAt, owner: { id: ownerId, displayName: 'Synthetic Owner', email: 'synthetic@example.invalid' }, workspaceUrl, projectId: project.id, cardId: card.id, cookie: { name: cookieName, value: cookieValue.join('=') }, expectedTitle: card.title, writeTitle: '', phase: 'initial' };
+  const privateConfig = { loopbackUrl, rootUrl, authUrl: `https://${authHost}`, token, expiresAt, owner: { id: ownerId, displayName: 'Synthetic Owner', email: 'synthetic@example.invalid' }, workspaceUrl, projectId: project.id, cardId: card.id, cookie: { name: cookieName, value: cookieValue.join('=') }, expectedTitle: card.title, writeTitle: '', phase: 'initial', checkDocumentHandoff };
   await fs.writeFile(configPath, JSON.stringify(privateConfig, null, 2), { mode: 0o600 });
   await fs.writeFile(path.join(evidence, 'server-ready.json'), JSON.stringify({ scope: 'Synthetic isolated server; no deployed services', loopbackUrl, rootUrl, workspaceUrl, projectId: project.id, cardId: card.id, ownerId }, null, 2));
   console.log('Synthetic shared handoff backend ready on guest loopback. Runtime credentials remain guest-local.');

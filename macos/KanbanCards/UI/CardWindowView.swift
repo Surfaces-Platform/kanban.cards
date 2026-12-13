@@ -16,6 +16,7 @@ struct CardWindowView: View {
         var kind: CardSheetKind
     }
     @State private var activeSheet: CardSheet?
+    @State private var editorSession: SharedCardEditingSession?
     @State private var editorInteractionLocked = false
     @State private var composingComment = false
     @State private var commentFocusRequest = UUID()
@@ -76,6 +77,10 @@ struct CardWindowView: View {
             archive: { if canArchive { confirmingArchive = true } },
             refresh: { if canRefresh { Task { await refresh() } } }))
         .task { await model.restore(); await refresh(); closeIfUnauthorized() }
+        .task(id: [model.sessionID.uuidString, card?.id ?? ""]) {
+            editorSession = nil
+            if let workspace, let card { editorSession = model.cardEditingSession(workspace: workspace, projectID: identity.projectID, card: card) }
+        }
         .onChange(of: interactionLocked, initial: true) { _, locked in onInteractionLockChanged?(locked) }
         .onDisappear { onInteractionLockChanged?(false) }
         .onChange(of: card?.id) { _, id in
@@ -109,8 +114,9 @@ struct CardWindowView: View {
     }
 
     private var moveAction: some View {
-        Button("Move…", systemImage: "arrow.right") { activeSheet = CardSheet(kind: .move) }
-            .disabled(!canEdit).help("Move Card").accessibilityLabel("Move…")
+        let column = project?.columns.first { $0.id == card?.columnId }?.name ?? "Column"
+        return Button(column, systemImage: "chevron.down") { activeSheet = CardSheet(kind: .move) }
+            .disabled(!canEdit).help("Move Card").accessibilityLabel("Move from \(column)")
     }
     private var refreshAction: some View {
         Button("Refresh", systemImage: "arrow.clockwise") { Task { await refresh() } }.disabled(!canRefresh)
@@ -118,6 +124,15 @@ struct CardWindowView: View {
     private var moreActions: some View {
         NativePullDownMenu(title: "Card actions", systemImage: "ellipsis", label: "More Card actions",
             identifier: "card.actions.\(identity.cardID)", actions: [
+            NativeMenuAction(title: editorSession?.sourceMode == true ? "Show Document" : "Edit Markdown Source",
+                systemImage: "doc.plaintext", isEnabled: canRefresh && editorSession?.sessionIsCurrent == true) {
+                editorSession?.toggleSource()
+            },
+            NativeMenuAction(title: card?.isBlocked == true ? "Unblock" : "Block",
+                isEnabled: canEdit && editorSession?.canChangeState == true) {
+                guard let card, let workspace, editorSession?.canChangeState == true else { return }
+                Task { await setBlocked(!card.isBlocked, card: card, workspace: workspace) }
+            },
             NativeMenuAction(title: "Activity…", systemImage: "clock", isEnabled: canShowActivity) {
                 guard canShowActivity else { return }; activeSheet = CardSheet(kind: .activity)
             },
@@ -163,7 +178,7 @@ struct CardWindowView: View {
                     switch sheet.kind {
                     case .move:
                         MoveCardSheet(workspace: workspace, projectID: project.id, card: card,
-                            onRefreshFailure: { loadError = $0 }).environment(model).id(sheet.id)
+                            onRefreshFailure: { loadError = $0 }, repairInPlace: true).environment(model).id(sheet.id)
                     case .activity:
                         ProjectActivity(workspace: workspace, projectID: project.id, cardID: card.id).environment(model).id(sheet.id)
                     }
@@ -246,6 +261,19 @@ struct CardWindowView: View {
             if (error as? APIError)?.isUnauthorized == true { model.handle(error) }
         }
     }
+    private func setBlocked(_ blocked: Bool, card: Card, workspace: Workspace) async {
+        guard canEdit, let editorSession, editorSession.canChangeState else { return }
+        mutating = true
+        defer { mutating = false }
+        do {
+            try await model.setBlocked(blocked, card: card, projectID: identity.projectID, in: workspace,
+                onRefreshFailure: { loadError = $0 })
+        } catch {
+            guard !(error is CancellationError), editorSession.sessionIsCurrent else { return }
+            loadError = error.localizedDescription
+            if (error as? APIError)?.isUnauthorized == true { model.handle(error) }
+        }
+    }
     private func archive(_ card: Card, workspace: Workspace, archived: Bool) async {
         mutating = true; defer { mutating = false }
         do {
@@ -262,9 +290,11 @@ struct CardWindowView: View {
 struct MoveCardSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openWindow) private var openWindow
     let workspace: Workspace
     let projectID: String
     let card: Card
+    let repairInPlace: Bool
     var onRefreshFailure: ((String) -> Void)? = nil
     @State private var columnID: String
     @State private var saving = false
@@ -280,8 +310,8 @@ struct MoveCardSheet: View {
     private var validDestination: Bool { project?.columns.contains { $0.id == columnID } == true }
     private var readOnly: Bool { latest == nil || latest?.archivedAt != nil || project?.archivedAt != nil || !model.canEditProject(id: projectID, in: workspace) }
 
-    init(workspace: Workspace, projectID: String, card: Card, onRefreshFailure: ((String) -> Void)? = nil) {
-        self.workspace = workspace; self.projectID = projectID; self.card = card
+    init(workspace: Workspace, projectID: String, card: Card, onRefreshFailure: ((String) -> Void)? = nil, repairInPlace: Bool = false) {
+        self.workspace = workspace; self.projectID = projectID; self.card = card; self.repairInPlace = repairInPlace
         self.onRefreshFailure = onRefreshFailure
         _columnID = State(initialValue: card.columnId)
     }
@@ -303,7 +333,18 @@ struct MoveCardSheet: View {
                     } else if pendingOperation { Text("Check the earlier Card save before starting a separate Move.") }
                     if saving { ProgressView(moveLabel) }
                     if reloading { ProgressView("Reloading Card") }
-                    if let errorMessage { Text(errorMessage).textSelection(.enabled) }
+                    if let editingSession, !editingSession.findings.isEmpty {
+                        ForEach(editingSession.findings, id: \.ruleId) { finding in
+                            Button(finding.message) {
+                                editingSession.revealFinding(finding)
+                                dismiss()
+                                if !repairInPlace {
+                                    openWindow(id: "card", value: CardWindowID(ownerID: model.ownerID,
+                                        workspaceID: workspace.id, projectID: projectID, cardID: card.id))
+                                }
+                            }.accessibilityHint("Edit Markdown at line \(finding.line)")
+                        }
+                    } else if let errorMessage { Text(errorMessage).textSelection(.enabled) }
                     Button("Reload Latest Card") { Task { await reload() } }.disabled(saving || reloading)
                 }
             }.formStyle(.grouped)

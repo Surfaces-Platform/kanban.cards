@@ -69,7 +69,8 @@ extension PendingCardDraft: CreationPayload {
         ]
     }
     var exportText: String {
-        [
+        if draft.document != nil { return draft.canonicalSource }
+        return [
             "Title:\n\(draft.title)", "Description:\n\(draft.body)", "Column:\n\(draft.columnId)",
             "Next actor:\n\(draft.nextActor?.label ?? "Unassigned")",
             "Priority:\n\(draft.priority?.rawValue ?? "Unset")",
@@ -77,16 +78,16 @@ extension PendingCardDraft: CreationPayload {
         ].joined(separator: "\n\n")
     }
     var hasContent: Bool {
-        !draft.title.isEmpty || !draft.body.isEmpty || draft.nextActor != nil
-            || draft.priority != nil
-            || !draft.nextAction.isEmpty || !draft.blockedReason.isEmpty
+        if let source = draft.document, !source.isEmpty, source != "# ", source != "# \n\n" { return true }
+        return !draft.title.isEmpty || !draft.body.isEmpty || draft.nextActor != nil
+            || draft.priority != nil || !draft.nextAction.isEmpty || !draft.blockedReason.isEmpty
     }
-    func differsFromEmpty(_ baseline: Self) -> Bool {
-        hasContent || draft.columnId != baseline.draft.columnId
-    }
+    func differsFromEmpty(_ baseline: Self) -> Bool { hasContent || draft.columnId != baseline.draft.columnId }
     var canCreate: Bool {
-        !draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !draft.columnId.isEmpty
+        if draft.document != nil {
+            return hasContent && !draft.columnId.isEmpty
+        }
+        return !draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !draft.columnId.isEmpty
     }
     var requestWasSent: Bool { submitted != nil }
     var saveWasConfirmed: Bool { confirmed != nil }
@@ -100,7 +101,11 @@ extension PendingCardDraft: CreationPayload {
         value.externalKey = "native-draft:\(UUID().uuidString)"
         return Self(draft: value, key: UUID().uuidString)
     }
-    mutating func prepareRequest() { submitted = submitted ?? draft }
+    mutating func prepareRequest() {
+        guard submitted == nil else { return }
+        if draft.document == nil { draft.setDocument(draft.canonicalSource) }
+        submitted = draft
+    }
     mutating func confirmRequest() {
         confirmed = ConfirmedDraftReceipt(confirmedAt: ServerTimestamp.string())
     }
@@ -137,11 +142,14 @@ struct NewCardEditor: View {
     let workspace: Workspace
     let projectID: String
     var recoveryOnly = false
+    @State private var sourceMode = false
+    @State private var focusLine: Int?
     private var columns: [Column] {
         (model.loadedProjects[projectID]?.columns ?? []).sorted { $0.position < $1.position }
     }
     private var initial: PendingCardDraft {
         var draft = CardDraft(columnId: columns.first?.id ?? "")
+        draft.setDocument("# ")
         draft.externalKey = "native-draft:\(UUID().uuidString)"
         return PendingCardDraft(draft: draft, key: UUID().uuidString)
     }
@@ -164,6 +172,10 @@ struct NewCardEditor: View {
                 }
                 return value
             },
+            repair: { finding in
+                focusLine = finding.line
+                sourceMode = true
+            },
             previewDetails: { pending in
                 pending.previewDetails(
                     columnName: columns.first { $0.id == pending.draft.columnId }?.name
@@ -176,34 +188,22 @@ struct NewCardEditor: View {
             }
         ) { pending in
             Section {
-                CreationTextField(
-                    label: "Title", text: pending.draft.title, identifier: "card-title",
-                    required: true)
+                NativeCardDocumentEditor(document: Binding(
+                    get: { pending.wrappedValue.draft.canonicalSource },
+                    set: { pending.wrappedValue.draft.setDocument($0) }
+                ), sourceMode: sourceMode, focusLine: focusLine)
             }
-            CreationTextField(
-                label: "Description", text: pending.draft.body, identifier: "card-description",
-                multiline: true)
             Section {
                 Picker("Column", selection: pending.draft.columnId) {
                     ForEach(columns) { Text($0.name).tag($0.id) }
                 }
             }
-            Section {
-                DisclosureGroup("More details") {
-                    Picker("Next actor", selection: pending.draft.nextActor) {
-                        Text("Unassigned").tag(CardNextActor?.none)
-                        ForEach(CardNextActor.allCases) { Text($0.label).tag(Optional($0)) }
+            .toolbar {
+                ToolbarItem(placement: .secondaryAction) {
+                    Button(sourceMode ? "Show Document" : "Edit Markdown source") {
+                        focusLine = nil
+                        sourceMode.toggle()
                     }
-                    Picker("Priority", selection: pending.draft.priority) {
-                        Text("Unset").tag(CardPriority?.none)
-                        ForEach(CardPriority.allCases) { Text($0.rawValue).tag(Optional($0)) }
-                    }
-                    CreationTextField(
-                        label: "Next action", text: pending.draft.nextAction,
-                        identifier: "card-next-action", multiline: true)
-                    CreationTextField(
-                        label: "Blocker", text: pending.draft.blockedReason,
-                        identifier: "card-blocker", multiline: true)
                 }
             }
         }
@@ -253,6 +253,7 @@ private struct CreationEditor<Payload: CreationPayload, Fields: View>: View {
     let resourceKey: String
     var readOnly = false
     var normalize: (Payload) -> Payload
+    let repair: ((NativeCardDocumentFinding) -> Void)?
     let previewDetails: (Payload) -> [CreationPreviewDetail]
     let save: @MainActor (Payload) async throws -> Void
     let fields: (Binding<Payload>) -> Fields
@@ -270,12 +271,14 @@ private struct CreationEditor<Payload: CreationPayload, Fields: View>: View {
     @State private var selectedRecovery: RecoveryCandidate<Payload>?
     @State private var recoveries: [RecoveryCandidate<Payload>] = []
     @State private var errorMessage: String?
+    @State private var findings: [NativeCardDocumentFinding] = []
     @State private var persistenceFailed = false
     @State private var recoveryError: String?
 
     init(
         workspace: Workspace, projectID: String, resourceKey: String, initial: Payload,
         readOnly: Bool = false, normalize: @escaping (Payload) -> Payload = { $0 },
+        repair: ((NativeCardDocumentFinding) -> Void)? = nil,
         previewDetails: @escaping (Payload) -> [CreationPreviewDetail] = { _ in [] },
         save: @escaping @MainActor (Payload) async throws -> Void,
         @ViewBuilder fields: @escaping (Binding<Payload>) -> Fields
@@ -285,6 +288,7 @@ private struct CreationEditor<Payload: CreationPayload, Fields: View>: View {
         self.resourceKey = resourceKey
         self.readOnly = readOnly
         self.normalize = normalize
+        self.repair = repair
         self.previewDetails = previewDetails
         self.save = save
         self.fields = fields
@@ -343,6 +347,11 @@ private struct CreationEditor<Payload: CreationPayload, Fields: View>: View {
             if let errorMessage {
                 Section {
                     Text(errorMessage)
+                    if let repair {
+                        ForEach(Array(findings.enumerated()), id: \.offset) { _, finding in
+                            Button("\(finding.message)  ·  Line \(finding.line)") { repair(finding) }
+                        }
+                    }
                     if persistenceFailed {
                         Button(hasWork ? "Retry Saving Draft" : "Retry Removing Draft") {
                             if hasWork { _ = persist() } else { clearEmptyDraft() }
@@ -609,6 +618,7 @@ private struct CreationEditor<Payload: CreationPayload, Fields: View>: View {
             return
         }
         guard pending.canCreate || pending.requestWasSent else { return }
+        findings = []
         checkingSave = pending.requestWasSent
         errorMessage = nil
         saving = true
@@ -633,6 +643,7 @@ private struct CreationEditor<Payload: CreationPayload, Fields: View>: View {
                 !failure.isAmbiguousMutation
             {
                 pending.rejectRequest()
+                findings = failure.findings
             }
             _ = persist()
             if (error as? APIError)?.isUnauthorized == true {

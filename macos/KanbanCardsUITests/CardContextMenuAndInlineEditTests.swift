@@ -23,11 +23,11 @@ final class CardContextMenuAndInlineEditTests: XCTestCase {
         let newCardSheet = app.sheets.firstMatch
         XCTAssertTrue(newCardSheet.waitForExistence(timeout: 5),
                       "Command-N must reach the window's New Card action while a hosted board row has focus.")
-        let newCardTitle = newCardSheet.textFields["editor.title"]
+        let newCardTitle = newCardSheet.cardDocument
         XCTAssertTrue(newCardTitle.waitForExistence(timeout: 5))
         XCTAssertTrue(newCardTitle.isEnabled)
         XCTAssertTrue(newCardTitle.isHittable)
-        assertValue("", of: newCardTitle)
+        newCardTitle.assertCardTitle("")
         newCardSheet.buttons["editor.cancel"].click()
         XCTAssertTrue(newCardSheet.waitForNonExistence(timeout: 5))
         XCTAssertEqual(app.sheets.count, 0)
@@ -42,18 +42,18 @@ final class CardContextMenuAndInlineEditTests: XCTestCase {
                        "The always-editable Card needs one window action.")
         contextMenu(in: app).menuItems["Open in New Window"].firstMatch.click()
         let separate = cardWindow(homepage, in: app)
-        assertValue("Review homepage hierarchy", of: separate.textFields["editor.title"])
+        separate.cardDocument.assertCardTitle("Review homepage hierarchy")
         XCTAssertEqual(app.sheets.count, 0)
         assertWindowCount(2, in: app)
         assertFullBoard(board, rows: originalRows, frame: originalFrame)
         let separateFrame = separate.frame
         let retained = "Retained shared homepage draft"
-        replace(separate.textFields["editor.title"], with: retained)
+        separate.cardDocument.replaceCardTitle(with: retained)
 
         showBoard(app)
         chooseContextAction("Open in New Window", for: homepage, in: board, app: app)
         XCTAssertEqual(cardWindows(homepage, in: app).count, 1)
-        assertValue(retained, of: separate.textFields["editor.title"])
+        separate.cardDocument.assertCardTitle(retained)
         assertFrame(separate.frame, equals: separateFrame)
         assertWindowCount(2, in: app)
         separate.buttons[XCUIIdentifierCloseWindow].click()
@@ -63,7 +63,7 @@ final class CardContextMenuAndInlineEditTests: XCTestCase {
         board.buttons["board.card.\(homepage)"].doubleClick()
         XCTAssertTrue(board.popUpButtons["board.focused-column"].waitForExistence(timeout: 5))
         let pane = editableCard(homepage, in: board)
-        assertValue(retained, of: pane.textFields["editor.title"])
+        pane.cardDocument.assertCardTitle(retained)
         XCTAssertEqual(app.sheets.count, 0)
         assertWindowCount(1, in: app)
         attach(board, named: "Context Open reuses one editable Card window and keeps the board in place")
@@ -93,7 +93,7 @@ final class CardContextMenuAndInlineEditTests: XCTestCase {
                       "Another Card's context menu must preserve the current editable Card.")
         contextMenu(in: app).menuItems["Open in New Window"].firstMatch.click()
         let separate = cardWindow(licenses, in: app)
-        assertValue("Confirm illustration licenses", of: separate.textFields["editor.title"])
+        separate.cardDocument.assertCardTitle("Confirm illustration licenses")
         XCTAssertEqual(app.sheets.count, 0)
         assertWindowCount(2, in: app)
         XCTAssertTrue(viewer(homepage, in: board).exists)
@@ -126,15 +126,15 @@ final class CardContextMenuAndInlineEditTests: XCTestCase {
         assertUnifiedCardControls(in: pane, board: board)
         assertWindowCount(1, in: app)
         XCTAssertEqual(app.sheets.count, 0)
-        let title = pane.textFields["editor.title"]
-        let body = pane.textViews["editor.body"]
-        replace(title, with: "")
+        let title = pane.cardDocument
+        let body = pane.cardDocument
+        title.replaceCardTitle(with: "")
         XCTAssertFalse(pane.buttons["editor.save"].isEnabled,
                        "The always-editable Card must retain required Title validation.")
         let savedTitle = "Confirmed editable homepage title"
         let savedBody = "Saved directly in the current Card."
-        replace(title, with: savedTitle)
-        replace(body, with: savedBody)
+        title.replaceCardTitle(with: savedTitle)
+        body.replaceCardBody(with: savedBody)
         XCTAssertTrue(pane.buttons["editor.save"].isEnabled)
         pane.buttons["editor.save"].click()
         let saved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
@@ -142,15 +142,15 @@ final class CardContextMenuAndInlineEditTests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 5), .completed)
         XCTAssertTrue(pane.exists, "Save must keep the current Card editable.")
-        assertValue(savedTitle, of: title)
-        assertValue(savedBody, of: body)
+        title.assertCardTitle(savedTitle)
+        body.assertCardBody(savedBody)
         assertFrame(list.frame, equals: listFrame)
         XCTAssertEqual(app.sheets.count, 0)
         assertWindowCount(1, in: app)
 
         resize(board, toWidth: 1024)
         resizeColumn(list, toWidth: 440)
-        replace(title, with: "Unsaved narrow pane title")
+        title.replaceCardTitle(with: "Unsaved narrow pane title")
         XCTAssertTrue(title.isHittable)
         XCTAssertTrue(pane.buttons["editor.save"].isHittable)
         XCTAssertTrue(pane.buttons["editor.revert"].isHittable)
@@ -159,8 +159,8 @@ final class CardContextMenuAndInlineEditTests: XCTestCase {
         XCTAssertLessThanOrEqual(body.frame.maxX, board.frame.maxX + 1)
         attach(board, named: "Always-editable Card retains Save and Revert in the narrow detail pane")
         revert(pane, in: app)
-        assertValue(savedTitle, of: title)
-        assertValue(savedBody, of: body)
+        title.assertCardTitle(savedTitle)
+        body.assertCardBody(savedBody)
         XCTAssertTrue(board.buttons["board.card.\(homepage)"].label.contains(savedTitle))
         XCTAssertTrue(pane.exists)
         assertUnifiedCardControls(in: pane, board: board)
@@ -175,7 +175,7 @@ final class CardContextMenuAndInlineEditTests: XCTestCase {
         board.buttons["board.card.\(homepage)"].click()
         let home = editableCard(homepage, in: board)
         let homeDraft = "Homepage shared draft"
-        replace(home.textFields["editor.title"], with: homeDraft)
+        home.cardDocument.replaceCardTitle(with: homeDraft)
         app.typeKey("m", modifierFlags: [.command, .shift])
         let commentDraft = "Homepage comment retained while editing Cards."
         replace(home.textViews["comment.body"], with: commentDraft)
@@ -184,18 +184,18 @@ final class CardContextMenuAndInlineEditTests: XCTestCase {
                       "An unfinished Card must allow selection of another Card.")
         board.buttons["board.card.\(licenses)"].click()
         let other = editableCard(licenses, in: board)
-        assertValue("Confirm illustration licenses", of: other.textFields["editor.title"])
+        other.cardDocument.assertCardTitle("Confirm illustration licenses")
         let otherDraft = "Licenses shared draft"
-        replace(other.textFields["editor.title"], with: otherDraft)
+        other.cardDocument.replaceCardTitle(with: otherDraft)
 
         board.buttons["board.card.\(homepage)"].click()
         let recoveredHome = editableCard(homepage, in: board)
-        assertValue(homeDraft, of: recoveredHome.textFields["editor.title"])
+        recoveredHome.cardDocument.assertCardTitle(homeDraft)
         app.typeKey("m", modifierFlags: [.command, .shift])
         assertValue(commentDraft, of: recoveredHome.textViews["comment.body"])
         recoveredHome.buttons["comment.cancel"].click()
         board.buttons["board.card.\(licenses)"].click()
-        assertValue(otherDraft, of: editableCard(licenses, in: board).textFields["editor.title"])
+        editableCard(licenses, in: board).cardDocument.assertCardTitle(otherDraft)
         XCTAssertEqual(app.sheets.count, 0)
         assertWindowCount(1, in: app)
         attach(board, named: "Switching Cards preserves each shared Card draft and inline Comment draft")
@@ -214,7 +214,7 @@ final class CardContextMenuAndInlineEditTests: XCTestCase {
         board.buttons["board.card.\(homepage)"].click()
         app.typeKey(XCUIKeyboardKey.downArrow.rawValue, modifierFlags: [])
         let current = editableCard(licenses, in: board)
-        assertValue("Confirm illustration licenses", of: current.textFields["editor.title"])
+        current.cardDocument.assertCardTitle("Confirm illustration licenses")
         XCTAssertEqual(app.sheets.count, 0)
         assertWindowCount(1, in: app)
 
@@ -229,9 +229,8 @@ final class CardContextMenuAndInlineEditTests: XCTestCase {
         let readOnly = viewer(licenses, in: board)
         XCTAssertTrue(readOnly.waitForExistence(timeout: 5))
         XCTAssertFalse(readOnly.buttons["editor.save"].isEnabled)
-        if readOnly.textFields["editor.title"].exists {
-            XCTAssertFalse(readOnly.textFields["editor.title"].isEnabled)
-        }
+        let archivedDocument = readOnly.cardDocument
+        archivedDocument.assertCardTitle("Confirm illustration licenses")
         openContextMenu(licenses, in: board, app: app)
         XCTAssertFalse(contextMenu(in: app).menuItems["Edit in New Window"].exists)
         XCTAssertTrue(contextMenu(in: app).menuItems["Open in New Window"].firstMatch.isEnabled)
@@ -243,7 +242,7 @@ final class CardContextMenuAndInlineEditTests: XCTestCase {
         restore.click()
         XCTAssertTrue(restore.waitForNonExistence(timeout: 5))
         let restored = editableCard(licenses, in: board)
-        XCTAssertTrue(restored.textFields["editor.title"].isEnabled)
+        XCTAssertTrue(restored.cardDocument.isEnabled)
     }
 
     func testPaneAndWindowShareLiveDraftSaveAndRevertWithoutLeavingTheEditor() throws {
@@ -253,16 +252,16 @@ final class CardContextMenuAndInlineEditTests: XCTestCase {
         board.buttons["board.card.\(homepage)"].click()
         let pane = editableCard(homepage, in: board)
         let firstDraft = "Pane and window share this draft"
-        replace(pane.textFields["editor.title"], with: firstDraft)
+        pane.cardDocument.replaceCardTitle(with: firstDraft)
         chooseContextAction("Open in New Window", for: homepage, in: board, app: app)
         let separate = cardWindow(homepage, in: app)
-        assertValue(firstDraft, of: separate.textFields["editor.title"])
+        separate.cardDocument.assertCardTitle(firstDraft)
         let savedTitle = "Confirmed from shared window draft"
         let savedBody = "A single draft appears in every Card surface."
-        replace(separate.textFields["editor.title"], with: savedTitle)
-        replace(separate.textViews["editor.body"], with: savedBody)
-        assertValue(savedTitle, of: pane.textFields["editor.title"])
-        assertValue(savedBody, of: pane.textViews["editor.body"])
+        separate.cardDocument.replaceCardTitle(with: savedTitle)
+        separate.cardDocument.replaceCardBody(with: savedBody)
+        pane.cardDocument.assertCardTitle(savedTitle)
+        pane.cardDocument.assertCardBody(savedBody)
         XCTAssertFalse(board.buttons["board.card.\(homepage)"].label.contains(savedTitle),
                        "Typing must retain the draft until Save commits it.")
         separate.typeKey("s", modifierFlags: .command)
@@ -272,19 +271,19 @@ final class CardContextMenuAndInlineEditTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 5), .completed)
         XCTAssertTrue(separate.exists, "Cmd-S must preserve the independent Card window.")
         XCTAssertTrue(pane.exists, "Saving a shared draft must preserve the current pane.")
-        assertValue(savedTitle, of: separate.textFields["editor.title"])
-        assertValue(savedBody, of: pane.textViews["editor.body"])
+        separate.cardDocument.assertCardTitle(savedTitle)
+        pane.cardDocument.assertCardBody(savedBody)
         assertWindowCount(2, in: app)
         XCTAssertEqual(app.sheets.count, 0)
 
         showBoard(app)
         let unsavedTitle = "Unsaved change from the pane"
-        replace(pane.textFields["editor.title"], with: unsavedTitle)
-        assertValue(unsavedTitle, of: separate.textFields["editor.title"])
+        pane.cardDocument.replaceCardTitle(with: unsavedTitle)
+        separate.cardDocument.assertCardTitle(unsavedTitle)
         revert(pane, in: app)
-        assertValue(savedTitle, of: pane.textFields["editor.title"])
-        assertValue(savedTitle, of: separate.textFields["editor.title"])
-        assertValue(savedBody, of: separate.textViews["editor.body"])
+        pane.cardDocument.assertCardTitle(savedTitle)
+        separate.cardDocument.assertCardTitle(savedTitle)
+        separate.cardDocument.assertCardBody(savedBody)
         assertWindowCount(2, in: app)
         XCTAssertEqual(app.sheets.count, 0)
         attach(app, named: "Pane and Card window share live changes, explicit Save, and confirmed Revert")
@@ -297,15 +296,15 @@ final class CardContextMenuAndInlineEditTests: XCTestCase {
         let separate = cardWindow(homepage, in: app)
         let retainedTitle = "Shared Card draft survives relaunch"
         let retainedBody = "Retained locally without saving to the board."
-        replace(separate.textFields["editor.title"], with: retainedTitle)
-        replace(separate.textViews["editor.body"], with: retainedBody)
+        separate.cardDocument.replaceCardTitle(with: retainedTitle)
+        separate.cardDocument.replaceCardBody(with: retainedBody)
         separate.buttons[XCUIIdentifierCloseWindow].click()
         XCTAssertTrue(separate.waitForNonExistence(timeout: 5))
         showBoard(app)
         board.buttons["board.card.\(homepage)"].click()
         let pane = editableCard(homepage, in: board)
-        assertValue(retainedTitle, of: pane.textFields["editor.title"])
-        assertValue(retainedBody, of: pane.textViews["editor.body"])
+        pane.cardDocument.assertCardTitle(retainedTitle)
+        pane.cardDocument.assertCardBody(retainedBody)
         XCTAssertFalse(board.buttons["board.card.\(homepage)"].label.contains(retainedTitle))
         app.terminate()
         runningApp = nil
@@ -314,13 +313,13 @@ final class CardContextMenuAndInlineEditTests: XCTestCase {
         let restoredBoard = self.board(in: relaunched)
         restoredBoard.buttons["board.card.\(homepage)"].click()
         let restoredPane = editableCard(homepage, in: restoredBoard)
-        assertValue(retainedTitle, of: restoredPane.textFields["editor.title"])
-        assertValue(retainedBody, of: restoredPane.textViews["editor.body"])
+        restoredPane.cardDocument.assertCardTitle(retainedTitle)
+        restoredPane.cardDocument.assertCardBody(retainedBody)
         assertDraftRecovered(in: restoredPane)
         chooseContextAction("Open in New Window", for: homepage, in: restoredBoard, app: relaunched)
         let restoredWindow = cardWindow(homepage, in: relaunched)
-        assertValue(retainedTitle, of: restoredWindow.textFields["editor.title"])
-        assertValue(retainedBody, of: restoredWindow.textViews["editor.body"])
+        restoredWindow.cardDocument.assertCardTitle(retainedTitle)
+        restoredWindow.cardDocument.assertCardBody(retainedBody)
         XCTAssertFalse(restoredBoard.buttons["board.card.\(homepage)"].label.contains(retainedTitle))
         assertWindowCount(2, in: relaunched)
         XCTAssertEqual(relaunched.sheets.count, 0)
@@ -333,11 +332,11 @@ final class CardContextMenuAndInlineEditTests: XCTestCase {
         board.buttons["board.card.\(homepage)"].click()
         let pane = editableCard(homepage, in: board)
         let retainedTitle = "Keep the background Card draft"
-        replace(pane.textFields["editor.title"], with: retainedTitle)
+        pane.cardDocument.replaceCardTitle(with: retainedTitle)
         app.typeKey("n", modifierFlags: .command)
         let sheet = app.sheets.firstMatch
         XCTAssertTrue(sheet.waitForExistence(timeout: 5))
-        let title = sheet.textFields["editor.title"]
+        let title = sheet.cardDocument
         XCTAssertTrue(title.waitForExistence(timeout: 5))
         let file = app.menuBars.menuBarItems["File"]
         file.click()
@@ -348,24 +347,24 @@ final class CardContextMenuAndInlineEditTests: XCTestCase {
         app.typeKey("s", modifierFlags: .command)
         XCTAssertTrue(sheet.exists, "Cmd-S must not dismiss or submit the New Card sheet.")
         XCTAssertFalse(board.buttons["board.card.\(homepage)"].label.contains(retainedTitle))
-        assertValue(retainedTitle, of: pane.textFields["editor.title"])
+        pane.cardDocument.assertCardTitle(retainedTitle)
         let createdTitle = "Created while another Card has a draft"
-        replace(title, with: createdTitle)
+        title.replaceCardTitle(with: createdTitle)
         sheet.buttons["editor.save"].click()
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 5),
                       "Creating another Card must submit only the New Card form.")
-        let created = board.textFields.matching(NSPredicate(format: "identifier == %@ AND value == %@",
-                                                            "editor.title", createdTitle)).firstMatch
+        let created = board.textViews.matching(NSPredicate(format: "identifier == %@ AND value BEGINSWITH %@",
+                                                            "card.document", createdTitle)).firstMatch
         XCTAssertTrue(created.waitForExistence(timeout: 5))
         choose("Doing", from: board.popUpButtons["board.focused-column"], in: app)
         board.buttons["board.card.\(homepage)"].click()
-        assertValue(retainedTitle, of: editableCard(homepage, in: board).textFields["editor.title"])
+        editableCard(homepage, in: board).cardDocument.assertCardTitle(retainedTitle)
         XCTAssertFalse(board.buttons["board.card.\(homepage)"].label.contains(retainedTitle))
         app.typeKey("n", modifierFlags: .command)
         XCTAssertTrue(sheet.waitForExistence(timeout: 5))
         sheet.buttons["editor.cancel"].click()
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
-        assertValue(retainedTitle, of: editableCard(homepage, in: board).textFields["editor.title"])
+        editableCard(homepage, in: board).cardDocument.assertCardTitle(retainedTitle)
         XCTAssertEqual(app.sheets.count, 0)
         assertWindowCount(1, in: app)
         attach(board, named: "New Card Save and Cancel preserve the background shared Card draft")
@@ -398,7 +397,7 @@ final class CardContextMenuAndInlineEditTests: XCTestCase {
     private func editableCard(_ cardID: String, in board: XCUIElement) -> XCUIElement {
         let surface = viewer(cardID, in: board)
         XCTAssertTrue(surface.waitForExistence(timeout: 5))
-        XCTAssertTrue(surface.textFields["editor.title"].waitForExistence(timeout: 5),
+        XCTAssertTrue(surface.cardDocument.waitForExistence(timeout: 5),
                       "Opening an existing Card must immediately expose its editable fields.")
         XCTAssertFalse(surface.buttons["card.edit.\(cardID)"].exists)
         XCTAssertFalse(surface.buttons["editor.cancel"].exists)
@@ -412,7 +411,7 @@ final class CardContextMenuAndInlineEditTests: XCTestCase {
     private func cardWindow(_ cardID: String, in app: XCUIApplication) -> XCUIElement {
         let window = cardWindows(cardID, in: app).firstMatch
         XCTAssertTrue(window.waitForExistence(timeout: 5))
-        XCTAssertTrue(window.textFields["editor.title"].waitForExistence(timeout: 5))
+        XCTAssertTrue(window.cardDocument.waitForExistence(timeout: 5))
         return window
     }
 
@@ -476,7 +475,7 @@ final class CardContextMenuAndInlineEditTests: XCTestCase {
         XCTAssertEqual(row.frame.height, columnHeader.frame.height, accuracy: 1, file: file, line: line)
         XCTAssertEqual(pane.buttons.matching(identifier: "editor.save").count, 1, file: file, line: line)
         XCTAssertEqual(pane.buttons.matching(identifier: "editor.revert").count, 1, file: file, line: line)
-        let controls = [row.buttons["Move…"], row.buttons["Refresh"],
+        let controls = [row.buttons["Move from Doing"], row.buttons["Refresh"],
                         row.descendants(matching: .any).matching(identifier: "card.actions.\(homepage)").firstMatch,
                         row.buttons["editor.revert"], row.buttons["editor.save"], row.buttons["card.close.\(homepage)"]]
         for control in controls {

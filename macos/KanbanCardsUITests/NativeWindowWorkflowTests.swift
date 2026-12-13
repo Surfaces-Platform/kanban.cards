@@ -15,8 +15,8 @@ final class NativeWindowWorkflowTests: XCTestCase {
         let first = viewer(homepage, in: app)
         XCTAssertTrue(first.waitForExistence(timeout: 10))
         focus(homepage, in: app)
-        let title = first.textFields["editor.title"]
-        replace(title, with: "Draft title retained during Move")
+        let title = first.cardDocument
+        title.replaceCardTitle(with: "Draft title retained during Move")
         XCTAssertTrue(first.buttons["editor.save"].isEnabled)
         XCTAssertFalse(first.popUpButtons["editor.column"].exists)
         app.menuBars.menuBarItems["Card"].click()
@@ -27,7 +27,7 @@ final class NativeWindowWorkflowTests: XCTestCase {
         app.menuItems["Done"].firstMatch.click()
         move.buttons["Move"].click()
         XCTAssertTrue(move.waitForNonExistence(timeout: 5))
-        XCTAssertEqual(title.value as? String, "Draft title retained during Move")
+        XCTAssertEqual(title.cardTitle, "Draft title retained during Move")
         first.typeKey("s", modifierFlags: .command)
         let saved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == false"), object: first.buttons["editor.save"])
         XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 5), .completed)
@@ -39,7 +39,7 @@ final class NativeWindowWorkflowTests: XCTestCase {
         first.buttons[XCUIIdentifierCloseWindow].click()
         showBoard(app)
         board(in: app).buttons["board.card.\(homepage)"].click()
-        XCTAssertEqual(viewer(homepage, in: app).textFields["editor.title"].value as? String, "Draft title retained during Move")
+        XCTAssertEqual(viewer(homepage, in: app).cardDocument.cardTitle, "Draft title retained during Move")
         app.terminate()
     }
 
@@ -124,43 +124,27 @@ final class NativeWindowWorkflowTests: XCTestCase {
         let first = viewer(homepage, in: app)
         XCTAssertTrue(first.waitForExistence(timeout: 10))
         focus(homepage, in: app)
-        let title = first.textFields["editor.title"]
+        let title = first.cardDocument
         XCTAssertTrue(title.waitForExistence(timeout: 5))
-        let nextAction = first.textFields.matching(NSPredicate(
-            format: "value == %@", "Choose the preferred heading order")).firstMatch
-        let body = first.textViews["editor.body"]
-        XCTAssertTrue(nextAction.waitForExistence(timeout: 5))
-        XCTAssertTrue(body.waitForExistence(timeout: 5))
-        let oldValues = try [XCTUnwrap(title.value as? String),
-                             XCTUnwrap(nextAction.value as? String),
-                             XCTUnwrap(body.value as? String)]
-        replace(title, with: "Confirmed homepage title")
-        replace(nextAction, with: "Verify saved labels.")
-        replace(body, with: "Saved Card description.")
+        let previous = try XCTUnwrap(title.cardTitle)
+        title.replaceCardTitle(with: "Confirmed homepage title")
+        title.replaceCardBody(with: "Saved Card description.")
         first.buttons["editor.save"].click()
-        XCTAssertTrue(title.exists, "Save keeps the Card editable in its existing window.")
+        title.assertCardTitle("Confirmed homepage title")
+        title.assertCardBody("Saved Card description.")
+        XCTAssertNotEqual(title.cardTitle, previous)
         assertLabel(board(in: app).buttons["board.card.\(homepage)"], contains: "Confirmed homepage title")
-        for value in ["Confirmed homepage title", "Verify saved labels.", "Saved Card description."] {
-            let savedText = first.descendants(matching: .any).matching(NSPredicate(
-                format: "label == %@ OR value == %@", value, value)).firstMatch
-            XCTAssertTrue(savedText.waitForExistence(timeout: 5), "The complete saved value must be accessible: \(value)")
-        }
-        let staleLabels = first.descendants(matching: .any).matching(NSPredicate(
-            format: "label IN %@ OR value IN %@", oldValues, oldValues))
-        let labelsUpdated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "count == 0"), object: staleLabels)
-        XCTAssertEqual(XCTWaiter.wait(for: [labelsUpdated], timeout: 3), .completed,
-                       "No Card accessibility element may retain a superseded saved value.")
-        replace(title, with: "Keep this unsaved title")
+        title.replaceCardTitle(with: "Keep this unsaved title")
         showBoard(app)
         board(in: app).buttons["board.card.\(homepage)"].click()
-        XCTAssertEqual(title.value as? String, "Keep this unsaved title")
+        XCTAssertEqual(title.cardTitle, "Keep this unsaved title")
         XCTAssertEqual(app.windows.containing(.any, identifier: "card.window.\(homepage)").count, 1)
         first.buttons["editor.revert"].click()
         let revert = app.buttons["editor.revert-confirm"].firstMatch
         XCTAssertTrue(revert.waitForExistence(timeout: 5))
         revert.click()
         let reverted = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            title.value as? String == "Confirmed homepage title"
+            title.cardTitle == "Confirmed homepage title"
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [reverted], timeout: 5), .completed)
         assertLabel(board(in: app).buttons["board.card.\(homepage)"], contains: "Confirmed homepage title")
@@ -175,7 +159,7 @@ final class NativeWindowWorkflowTests: XCTestCase {
         XCTAssertTrue(second.waitForExistence(timeout: 10))
         for (cardID, window) in [(homepage, first), (signup, second)] {
             focus(cardID, in: app)
-            let title = window.textFields["editor.title"]
+            let title = window.cardDocument
             XCTAssertTrue(title.waitForExistence(timeout: 5))
             XCTAssertTrue(title.isEnabled)
             XCTAssertFalse(window.buttons["card.edit.\(cardID)"].exists)
@@ -225,7 +209,7 @@ final class NativeWindowWorkflowTests: XCTestCase {
         XCTAssertTrue(projectName.waitForExistence(timeout: 5))
         board(in: app).buttons["editor.cancel"].click()
         app.typeKey("n", modifierFlags: .command)
-        let cardTitle = board(in: app).textFields["editor.title"]
+        let cardTitle = board(in: app).cardDocument
         XCTAssertTrue(cardTitle.waitForExistence(timeout: 5))
         board(in: app).buttons["editor.cancel"].click()
 
@@ -233,16 +217,16 @@ final class NativeWindowWorkflowTests: XCTestCase {
         let first = viewer(homepage, in: app)
         assertMenu(app, named: "Card", enabled: ["Add Comment", "Move Card…", "Activity…", "Archive Card…"])
         assertMenu(app, named: "View", enabled: ["Refresh"])
-        let title = first.textFields["editor.title"]
+        let title = first.cardDocument
         XCTAssertTrue(title.exists)
-        let originalTitle = title.value as? String
+        let originalTitle = title.cardTitle
         title.click()
         title.typeKey("a", modifierFlags: .command)
         app.typeKey("e", modifierFlags: .command)
-        XCTAssertEqual(title.value as? String, originalTitle,
+        XCTAssertEqual(title.cardTitle, originalTitle,
                        "Command-E remains the standard system Find selection command.")
         XCTAssertEqual(app.sheets.count, 0)
-        replace(title, with: "Saved with the File command")
+        title.replaceCardTitle(with: "Saved with the File command")
         assertMenu(app, named: "File", enabled: ["Save"])
         app.typeKey("s", modifierFlags: .command)
         assertLabel(board(in: app).buttons["board.card.\(homepage)"], contains: "Saved with the File command")
@@ -254,19 +238,19 @@ final class NativeWindowWorkflowTests: XCTestCase {
         let app = launch()
         focus(homepage, in: app)
         let first = viewer(homepage, in: app)
-        let title = first.textFields["editor.title"]
+        let title = first.cardDocument
         XCTAssertTrue(title.waitForExistence(timeout: 5))
         let unfinished = "Unfinished Card while composing a Comment"
-        replace(title, with: unfinished)
+        title.replaceCardTitle(with: unfinished)
         assertMenu(app, named: "Card", enabled: ["Add Comment", "Move Card…", "Activity…", "Archive Card…"])
         app.typeKey("m", modifierFlags: [.command, .shift])
         XCTAssertTrue(first.textViews["comment.body"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.sheets.count, 0)
-        XCTAssertEqual(title.value as? String, unfinished)
+        XCTAssertEqual(title.cardTitle, unfinished)
         first.buttons["comment.cancel"].click()
         XCTAssertTrue(first.textViews["comment.body"].waitForNonExistence(timeout: 5))
         XCTAssertTrue(title.exists)
-        XCTAssertEqual(title.value as? String, unfinished)
+        XCTAssertEqual(title.cardTitle, unfinished)
         attach(app, named: "Inline Comments coexist with the unfinished Card draft")
     }
 
@@ -308,22 +292,21 @@ final class NativeWindowWorkflowTests: XCTestCase {
         showBoard(app)
         app.typeKey("n", modifierFlags: .command)
         let board = board(in: app)
-        let title = board.textFields["editor.title"]
-        let requiredLabel = board.staticTexts.matching(NSPredicate(format: "label == %@ OR value == %@",
-            "Title (required)", "Title (required)")).firstMatch
+        let title = board.cardDocument
+        let requiredLabel = board.staticTexts["editor.validation"]
         XCTAssertTrue(title.waitForExistence(timeout: 5))
         XCTAssertFalse(board.buttons["editor.save"].isEnabled)
-        XCTAssertTrue(requiredLabel.isHittable, "The required-field label must remain visible beside the native field.")
+        XCTAssertTrue(requiredLabel.isHittable, "The empty document must explain how to enter the required title.")
         XCTAssertTrue(board.staticTexts["editor.draft-status"].exists)
-        replace(title, with: "   ")
+        title.replaceCardTitle(with: "   ")
         XCTAssertFalse(board.buttons["editor.save"].isEnabled)
-        XCTAssertTrue(requiredLabel.isHittable, "A filled field must retain its required-field label.")
-        replace(title, with: "Retained creation draft")
+        XCTAssertTrue(requiredLabel.isHittable, "A whitespace-only title must retain its validation message.")
+        title.replaceCardTitle(with: "Retained creation draft")
         XCTAssertTrue(board.buttons["editor.save"].isEnabled)
         board.buttons["editor.cancel"].click()
         app.typeKey("n", modifierFlags: .command)
         XCTAssertTrue(title.waitForExistence(timeout: 5))
-        XCTAssertEqual(title.value as? String, "Retained creation draft")
+        XCTAssertEqual(title.cardTitle, "Retained creation draft")
         assertLabel(board.staticTexts["editor.draft-status"], contains: "Recovered draft")
         board.buttons["editor.cancel"].click()
     }
@@ -337,16 +320,16 @@ final class NativeWindowWorkflowTests: XCTestCase {
         choose("High", from: app.popUpButtons["board.filter.priority"], in: app)
         closeFilters(in: app)
         app.typeKey("n", modifierFlags: .command)
-        let title = board.textFields["editor.title"]
+        let title = board.cardDocument
         XCTAssertTrue(title.waitForExistence(timeout: 5))
         let createdTitle = "Created while filters exclude Unassigned Cards"
-        replace(title, with: createdTitle)
+        title.replaceCardTitle(with: createdTitle)
         board.buttons["editor.save"].click()
         XCTAssertTrue(title.waitForNonExistence(timeout: 5))
         let created = app.windows.containing(NSPredicate(
-            format: "identifier == %@ AND value == %@", "editor.title", createdTitle)).firstMatch
+            format: "identifier == %@ AND value BEGINSWITH %@", "card.document", createdTitle)).firstMatch
         XCTAssertTrue(created.waitForExistence(timeout: 5), "Creation must reveal the confirmed editable Card.")
-        XCTAssertEqual(created.textFields["editor.title"].value as? String, createdTitle)
+        XCTAssertEqual(created.cardDocument.cardTitle, createdTitle)
         showBoard(app)
         openFilters(in: board, app: app)
         XCTAssertEqual(app.popUpButtons["board.filter.actor"].value as? String, "You")
@@ -423,16 +406,16 @@ final class NativeWindowWorkflowTests: XCTestCase {
                                                          "Archived Project", "Archived Project")).firstMatch,
                     contains: "read-only")
         XCTAssertFalse(board.buttons["board.new-card"].isEnabled)
-        XCTAssertFalse(viewer(homepage, in: app).textFields["editor.title"].isEnabled)
+        XCTAssertFalse(viewer(homepage, in: app).buttons["editor.save"].isEnabled)
         assertMenu(app, named: "Project", enabled: ["Restore Project…"], disabled: ["Edit Project…"])
         clickMenu(app, named: "Project", item: "Restore Project…")
         let restore = board.buttons["project.restore-confirm"]
         XCTAssertTrue(restore.waitForExistence(timeout: 5))
         restore.click()
         assertEnabled(board.buttons["board.new-card"])
-        assertEnabled(viewer(homepage, in: app).textFields["editor.title"])
+        assertEnabled(viewer(homepage, in: app).cardDocument)
         app.typeKey("n", modifierFlags: .command)
-        XCTAssertTrue(board.textFields["editor.title"].waitForExistence(timeout: 5))
+        XCTAssertTrue(board.cardDocument.waitForExistence(timeout: 5))
         board.buttons["editor.cancel"].click()
         attach(app, named: "Project restoration re-enables board and Card editing")
     }
@@ -464,9 +447,9 @@ final class NativeWindowWorkflowTests: XCTestCase {
         focus(homepage, in: app)
         let titlebar = first.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 95, dy: 26))
         titlebar.click(forDuration: 0.4, thenDragTo: titlebar.withOffset(CGVector(dx: 35, dy: -20)))
-        let title = first.textFields["editor.title"]
+        let title = first.cardDocument
         XCTAssertTrue(title.waitForExistence(timeout: 5))
-        replace(title, with: "Draft recovered after normal app relaunch")
+        title.replaceCardTitle(with: "Draft recovered after normal app relaunch")
         focus(signup, in: app)
         let rightEdge = second.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.6))
             .withOffset(CGVector(dx: -1, dy: 0))
@@ -489,9 +472,9 @@ final class NativeWindowWorkflowTests: XCTestCase {
         assertFrame(restoredFirst.frame, equals: firstFrame)
         assertFrame(restoredSecond.frame, equals: secondFrame)
         focus(homepage, in: app)
-        let recoveredTitle = restoredFirst.textFields["editor.title"]
+        let recoveredTitle = restoredFirst.cardDocument
         XCTAssertTrue(recoveredTitle.waitForExistence(timeout: 5))
-        XCTAssertEqual(recoveredTitle.value as? String, "Draft recovered after normal app relaunch")
+        XCTAssertEqual(recoveredTitle.cardTitle, "Draft recovered after normal app relaunch")
         assertLabel(restoredFirst.staticTexts["editor.draft-status"], contains: "Recovered draft")
         attach(app, named: "Normal relaunch restores viewers geometry and retained draft")
     }
@@ -529,7 +512,7 @@ final class NativeWindowWorkflowTests: XCTestCase {
                 XCTAssertTrue(board.descendants(matching: .any).matching(identifier: "board.column.\(column)").firstMatch.exists)
             }
             app.typeKey("n", modifierFlags: .command)
-            XCTAssertTrue(board.textFields["editor.title"].waitForExistence(timeout: 5))
+            XCTAssertTrue(board.cardDocument.waitForExistence(timeout: 5))
             XCTAssertTrue(board.buttons["editor.cancel"].isHittable)
             XCTAssertTrue(board.buttons["editor.save"].isHittable)
             board.buttons["editor.cancel"].click()
@@ -577,71 +560,30 @@ final class NativeWindowWorkflowTests: XCTestCase {
         }
     }
 
-    func testNativeVoiceOverChangesCardPopupsAndPreservesSavedValues() throws {
+    func testNativeVoiceOverEditsMetadataInMarkdownAndPreservesPlacement() throws {
         guard #available(macOS 27.0, *) else { XCTFail("Requires the macOS 27 VoiceOver test service."); return }
-        try withVoiceOverDemo("Card popup activation, draft changes, and saved values",
-                              openExampleCards: true, resetBoardCursor: false) { flow in
+        try withVoiceOverDemo("Edit Markdown metadata with VoiceOver", openExampleCards: true, resetBoardCursor: false) { flow in
             let app = flow.app
             focus(homepage, in: app)
             let first = viewer(homepage, in: app)
-            XCTAssertFalse(first.popUpButtons["editor.column"].exists, "Existing Card placement uses the separate Move action.")
-            let actor = first.popUpButtons["editor.next-actor"]
-            let priority = first.popUpButtons["editor.priority"]
-            for popup in [actor, priority] {
-                XCTAssertTrue(popup.waitForExistence(timeout: 5))
-                XCTAssertTrue(popup.isEnabled)
-            }
-            XCTAssertEqual(actor.value as? String, "You")
-            XCTAssertEqual(priority.value as? String, "High")
-
-            @MainActor
-            func selectCardPopup(_ label: String, popup: XCUIElement,
-                                 oldValue: String, newValue: String) throws {
-                try flow.scan("Card \(label) popup", terms: [label, oldValue], role: "pop up button", limit: 16)
-                try flow.activate("Open Card \(label) popup")
-                XCTAssertTrue(app.menuItems[newValue].firstMatch.waitForExistence(timeout: 5),
-                              "VO-Space must open the Card popup's native menu.")
-                for index in 1...8 {
-                    if flow.lastSpeech.localizedCaseInsensitiveContains(newValue) { break }
-                    app.typeKey(XCUIKeyboardKey.downArrow.rawValue, modifierFlags: [.control, .option])
-                    try flow.current("Card \(label) menu item \(index)")
-                }
-                try flow.require("Card \(label) target option", terms: [newValue])
-                try flow.activate("Select Card \(label): \(newValue)")
-                XCTAssertEqual(popup.value as? String, newValue,
-                               "The accessibility action must update the Card draft binding.")
-            }
-
             try flow.startCardReading()
-            try selectCardPopup("Next actor", popup: actor, oldValue: "You", newValue: "Agent")
-            try selectCardPopup("Priority", popup: priority, oldValue: "High", newValue: "Low")
-            assertEnabled(first.buttons["editor.save"])
-            let board = board(in: app)
-            let boardCard = board.buttons["board.card.\(homepage)"]
-            assertLabel(boardCard, contains: "You")
-            assertLabel(boardCard, contains: "High priority")
-            XCTAssertFalse(boardCard.label.contains("Low priority"), "Popup changes stay in the draft until Save.")
-
-            // Popup opening and selection above use actual VoiceOver actions.
-            // Cmd-S and ordinary window reopening establish the saved-state checks below.
+            try flow.scan("Card actions", terms: ["More Card actions"], limit: 32)
+            try flow.activate("Open Card actions")
+            try flow.scan("Markdown source", terms: ["Edit Markdown Source"], limit: 12)
+            try flow.activate("Edit Markdown source")
+            let source = first.textViews["card.source"]
+            XCTAssertTrue(source.waitForExistence(timeout: 5))
+            let markdown = "---\nnext_actor: agent\npriority: Low\n---\n# Metadata through Markdown\n\nBody"
+            replace(source, with: markdown)
             first.typeKey("s", modifierFlags: .command)
-            assertLabel(boardCard, contains: "Agent")
-            assertLabel(boardCard, contains: "Low priority")
-            let doingColumn = board.descendants(matching: .any).matching(identifier: "board.column.doing").firstMatch
-            XCTAssertTrue(doingColumn.buttons["board.card.\(homepage)"].exists,
-                          "Saving Card fields must preserve the saved placement.")
-            first.buttons[XCUIIdentifierCloseWindow].click()
-            XCTAssertTrue(first.waitForNonExistence(timeout: 5))
-            showBoard(app)
-            board.buttons["board.card.\(homepage)"].click()
-            let reopened = viewer(homepage, in: app)
-            XCTAssertTrue(reopened.waitForExistence(timeout: 5))
-            XCTAssertFalse(reopened.popUpButtons["editor.column"].exists)
-            XCTAssertEqual(reopened.popUpButtons["editor.next-actor"].value as? String, "Agent")
-            XCTAssertEqual(reopened.popUpButtons["editor.priority"].value as? String, "Low")
-            XCTAssertEqual(viewer(signup, in: app).popUpButtons["editor.priority"].value as? String, "Medium",
-                           "Changing the focused Card must preserve the other Card's values.")
-            XCTAssertEqual(app.windows.containing(.any, identifier: "card.window.\(homepage)").count, 1)
+            let board = board(in: app)
+            let row = board.buttons["board.card.\(homepage)"]
+            assertLabel(row, contains: "Agent")
+            assertLabel(row, contains: "Low priority")
+            let doing = board.descendants(matching: .any).matching(identifier: "board.column.doing").firstMatch
+            XCTAssertTrue(doing.buttons["board.card.\(homepage)"].exists)
+            XCTAssertEqual(source.value as? String, markdown)
+            XCTAssertEqual(viewer(signup, in: app).cardDocument.cardTitle, "Simplify the signup introduction")
         }
     }
 
@@ -652,35 +594,17 @@ final class NativeWindowWorkflowTests: XCTestCase {
             let app = flow.app
             focus(homepage, in: app)
             let first = viewer(homepage, in: app)
-            let title = first.textFields["editor.title"]
-            let action = first.textFields.matching(NSPredicate(
-                format: "value == %@", "Choose the preferred heading order")).firstMatch
-            let body = first.textViews["editor.body"]
-            XCTAssertTrue(title.waitForExistence(timeout: 5))
-            XCTAssertTrue(action.waitForExistence(timeout: 5))
-            XCTAssertTrue(body.waitForExistence(timeout: 5))
-            let savedTitle = "Saved title"
-            let savedAction = "Saved next action"
-            // The service caps utterances at 64 characters, including the field label
-            // and cursor hint. Require the entire replacement body within that limit.
-            let savedBody = "Saved body"
-            replace(title, with: savedTitle)
-            replace(action, with: savedAction)
-            replace(body, with: savedBody)
-            XCTAssertEqual(title.value as? String, savedTitle)
-            XCTAssertEqual(body.value as? String, savedBody)
+            let document = first.cardDocument
+            XCTAssertTrue(document.waitForExistence(timeout: 5))
+            document.replaceCardTitle(with: "Saved title")
+            document.replaceCardBody(with: "Saved body")
             first.buttons["editor.save"].click()
-            XCTAssertTrue(title.exists, "Save leaves the native Title field editable.")
-            let setup = XCTAttachment(string: "Native Window-menu focus, editor interaction, and Save establish the synthetic data change as setup; these actions do not prove VoiceOver activation. The following native VoiceOver traversal must speak the newly saved title, action, and description and must not speak the original content. The shared helper retains the actual speech transcript and screenshot.")
-            setup.name = "Saved Card setup and actual speech boundary"
-            setup.lifetime = .keepAlways
-            add(setup)
-
+            document.assertCardTitle("Saved title")
+            document.assertCardBody("Saved body")
             let firstReadingStep = flow.transcript.count
-            try flow.startCardReading()
-            try flow.scan("Updated Card Title field", terms: [savedTitle, "Title"], role: "edit text", limit: 20)
-            try flow.scan("Updated Next action field", terms: [savedAction, "Next action"], role: "edit text", limit: 20)
-            try flow.scan("Updated Description field", terms: [savedBody, "Description"], role: "edit text", limit: 16)
+            document.click()
+            try flow.beginContentScan("Saved document")
+            try flow.scan("Updated document", terms: ["Saved title"], limit: 20)
             let capturedSpeech = flow.transcript.dropFirst(firstReadingStep).joined(separator: "\n")
             for oldContent in ["Review homepage hierarchy", "Choose the preferred heading order", "Help a first-time visitor"] {
                 XCTAssertFalse(capturedSpeech.localizedCaseInsensitiveContains(oldContent),
@@ -703,12 +627,7 @@ final class NativeWindowWorkflowTests: XCTestCase {
                                 "The Comment must announce a native relative duration immediately after its author: \(speech)")
             }
             try flow.startCardReading()
-            try flow.scan("Card Title field", terms: ["Review homepage hierarchy", "Title"], role: "edit text", limit: 20)
-            try flow.scan("Next actor popup", terms: ["Next actor", "You"], role: "pop up button", limit: 12)
-            try flow.scan("Priority popup", terms: ["Priority", "High"], role: "pop up button", limit: 8)
-            try flow.scan("Next action field", terms: ["Next action"], role: "edit text", limit: 8)
-            try flow.scan("Blocker field", terms: ["Blocker"], role: "edit text", limit: 8)
-            try flow.scan("Description field", terms: ["Description"], role: "edit text", limit: 10)
+            try flow.scan("Card document", terms: ["Review homepage hierarchy"], limit: 20)
             try flow.scan("Comments", terms: ["Comments (2)"], limit: 10)
             try flow.scan("First Comment author and time", terms: ["Studio assistant"], limit: 8)
             assertCommentDuration(after: "Studio assistant", speech: flow.lastSpeech)
@@ -740,7 +659,7 @@ final class NativeWindowWorkflowTests: XCTestCase {
             try flow.scan("Cancel Comment", terms: ["Cancel"], role: "button", limit: 20)
             try flow.activate("Cancel Comment")
             XCTAssertTrue(first.textViews["comment.body"].waitForNonExistence(timeout: 5))
-            XCTAssertTrue(first.textFields["editor.title"].isEnabled)
+            XCTAssertTrue(first.cardDocument.isEnabled)
             XCTAssertEqual(flow.app.sheets.count, 0)
         }
     }
@@ -750,35 +669,20 @@ final class NativeWindowWorkflowTests: XCTestCase {
         try withVoiceOverDemo("Required Title and independent editable Cards",
                               openExampleCards: true, resetBoardCursor: false) { flow in
             let app = flow.app
-            let setup = XCTAttachment(string: "The demo opens the board and two synthetic Card windows. The native Window menu and Title click establish the focused field as setup; actual VoiceOver speech must identify its value, required label, and edit-text role. Native VoiceOver activation must invoke Revert and confirm it. The other Card must keep its original Title.")
-            setup.name = "Independent editable Card setup and VoiceOver proof boundary"
-            setup.lifetime = .keepAlways
-            add(setup)
             focus(homepage, in: app)
             let first = viewer(homepage, in: app)
-            let firstTitle = first.textFields["editor.title"]
+            let firstTitle = first.cardDocument
             XCTAssertTrue(firstTitle.waitForExistence(timeout: 5))
             firstTitle.click()
-            try flow.beginContentScan("Focused homepage Title")
-            try flow.scan("Homepage Title field", terms: ["Review homepage hierarchy", "Title"], role: "edit text", limit: 20)
-            try flow.activate("Edit homepage Title")
-            app.typeKey("a", modifierFlags: .command)
-            app.typeKey(XCUIKeyboardKey.delete.rawValue, modifierFlags: [])
-            XCTAssertEqual(firstTitle.value as? String, "")
+            try flow.beginContentScan("Focused homepage document")
+            try flow.scan("Homepage document", terms: ["Review homepage hierarchy"], limit: 20)
+            try flow.activate("Edit homepage document")
+            firstTitle.replaceCardTitle(with: "")
             XCTAssertFalse(first.buttons["editor.save"].isEnabled)
-            app.typeText("Draft")
-            XCTAssertEqual(firstTitle.value as? String, "Draft")
+            firstTitle.replaceCardTitle(with: "Draft")
+            firstTitle.assertCardTitle("Draft")
             assertEnabled(first.buttons["editor.save"])
-            try flow.current("Short required Title")
-            if !flow.lastSpeech.localizedCaseInsensitiveContains("Title")
-                || !flow.lastSpeech.localizedCaseInsensitiveContains("required")
-                || !flow.lastSpeech.localizedCaseInsensitiveContains("edit text") {
-                try flow.leave("Leave Title text interaction for its complete label")
-                try flow.beginContentScan("Required Title after text interaction")
-                try flow.scan("Complete required Title field", terms: ["Title", "required"], role: "edit text", limit: 20)
-            }
-            try flow.require("Complete required Title field", terms: ["Title", "required"], role: "edit text")
-            try flow.leave("Leave homepage Title text interaction")
+            try flow.leave("Leave homepage document text interaction")
             try flow.beginContentScan("Homepage Card actions")
             try flow.scan("Revert homepage changes", terms: ["Revert"], role: "button", limit: 24)
             try flow.activate("Request homepage Revert")
@@ -788,18 +692,18 @@ final class NativeWindowWorkflowTests: XCTestCase {
             try flow.scan("Confirm Revert Changes", terms: ["Revert Changes"], role: "button", limit: 12)
             try flow.activate("Confirm homepage Revert")
             let reverted = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                firstTitle.value as? String == "Review homepage hierarchy"
+                firstTitle.cardTitle == "Review homepage hierarchy"
             }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [reverted], timeout: 5), .completed)
             XCTAssertTrue(firstTitle.exists, "Revert preserves the editable Card field.")
             focus(signup, in: app)
             let second = viewer(signup, in: app)
-            let secondTitle = second.textFields["editor.title"]
+            let secondTitle = second.cardDocument
             XCTAssertTrue(secondTitle.waitForExistence(timeout: 5))
-            XCTAssertEqual(secondTitle.value as? String, "Simplify the signup introduction")
+            XCTAssertEqual(secondTitle.cardTitle, "Simplify the signup introduction")
             secondTitle.click()
             try flow.beginContentScan("Focused signup Title")
-            try flow.scan("Signup Title field", terms: ["Simplify the signup introduction", "Title"], role: "edit text", limit: 20)
+            try flow.scan("Signup Title field", terms: ["Simplify the signup introduction"], limit: 20)
             XCTAssertEqual(app.windows.containing(.any, identifier: "card.window.\(homepage)").count, 1)
             XCTAssertEqual(app.windows.containing(.any, identifier: "card.window.\(signup)").count, 1)
             XCTAssertTrue(board(in: app).exists)

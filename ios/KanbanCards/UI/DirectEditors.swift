@@ -6,7 +6,8 @@ struct DirectCardForm: View {
     @Environment(\.dismiss) private var dismiss
     @Bindable var session: CardEditingSession
     @State private var confirmingRevert = false
-    @State private var archiving = false
+    @State private var sourceMode = false
+    @State private var focusLine: Int?
     private var columns: [Column] { (model.loadedProjects[session.projectID]?.columns ?? []).sorted { $0.position < $1.position } }
     private var frozen: Bool { session.busy || session.unresolvedOperation || session.pending.confirmed != nil || session.readOnly }
 
@@ -69,35 +70,27 @@ struct DirectCardForm: View {
                     ShareLink("Export draft", item: session.recoveryText)
                 }
             }
-            Section("Card") {
-                TextField("Title", text: $session.pending.draft.title).accessibilityIdentifier("card-title")
-                Picker("Next actor", selection: $session.pending.draft.nextActor) {
-                    Text("Unassigned").tag(CardNextActor?.none)
-                    ForEach(CardNextActor.allCases) { Text($0.label).tag(Optional($0)) }
-                }
-                Picker("Priority", selection: $session.pending.draft.priority) {
-                    Text("Unset").tag(CardPriority?.none)
-                    ForEach(CardPriority.allCases) { Text($0.rawValue).tag(Optional($0)) }
-                }
-                TextField("Next action", text: $session.pending.draft.nextAction, axis: .vertical)
-                TextField("Blocker", text: $session.pending.draft.blockedReason, axis: .vertical)
-            }.disabled(frozen)
-            Section("Description") {
-                TextEditor(text: $session.pending.draft.body)
-                    .accessibilityLabel("Description").accessibilityIdentifier("card-description")
-            }.disabled(frozen)
-            Section("Column") {
-                LabeledContent("Saved Column", value: columns.first { $0.id == session.latest.columnId }?.name ?? session.latest.columnId)
-                Menu("Move") {
-                    ForEach(columns.filter { $0.id != session.latest.columnId }) { column in
-                        Button("Move to \(column.name)") { Task { await session.move(to: column.id) } }
+            if !session.findings.isEmpty {
+                Section("Check the document") {
+                    ForEach(Array(session.findings.enumerated()), id: \.offset) { _, finding in
+                        Button("\(finding.message)  ·  Line \(finding.line)") {
+                            focusLine = finding.line
+                            sourceMode = true
+                        }
                     }
-                }.disabled(session.busy || session.readOnly || session.unresolvedOperation)
+                }
+            }
+            Section {
+                NativeCardDocumentEditor(document: Binding(
+                    get: { session.pending.draft.canonicalSource },
+                    set: { session.pending.draft.setDocument($0) }
+                ), sourceMode: sourceMode, isEditable: !frozen, focusLine: focusLine)
+                .disabled(frozen)
             }
             ForEach(CardDraftField.allCases.filter { session.conflicts.contains($0) }, id: \.self) { field in
                 Section("Resolve \(field.label)") {
                     Text("Your draft: \(session.pending.draft.value(for: field))").textSelection(.enabled)
-                    Text("Saved: \(CardDraft(card: session.latest).value(for: field))").textSelection(.enabled)
+                    Text("Saved: \(field == .document ? session.pending.draft.savedDocumentChoice ?? CardDraft(card: session.latest).canonicalSource : CardDraft(card: session.latest).value(for: field))").textSelection(.enabled)
                     Button("Use saved \(field.label)") { session.resolve(field, useSaved: true) }
                     if field == .placement {
                         Button("Move to retained destination") { Task { await session.move(to: session.pending.draft.columnId) } }
@@ -114,29 +107,52 @@ struct DirectCardForm: View {
                 }
                 NavigationLink("Activity") { ActivityView(projectID: session.projectID, cardID: session.cardID) }
                 Button("Refresh") { Task { await session.refresh() } }.disabled(session.busy || session.loadFailed)
-                if !session.projectReadOnly {
-                    Button(session.latest.archivedAt == nil ? "Archive Card" : "Restore Card", role: session.latest.archivedAt == nil ? .destructive : nil) {
-                        Task {
-                            archiving = true
-                            defer { archiving = false }
-                            do {
-                                try await model.archive(session.latest, projectID: session.projectID, in: session.workspace, archived: session.latest.archivedAt == nil)
-                                if let saved = model.loadedProjects[session.projectID]?.cards.first(where: { $0.id == session.cardID }) { session.receive(saved) }
-                            } catch { model.handle(error) }
-                        }
-                    }.disabled(archiving || session.busy || session.unresolvedOperation || session.unavailable || session.legacyNeedsScope || session.loadFailed)
-                }
             }
         }
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle(session.latest.title)
+        .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(session.busy || session.persistenceFailed)
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                Menu {
+                    ForEach(columns.filter { $0.id != session.latest.columnId }) { column in
+                        Button("Move to \(column.name)") { Task { await session.move(to: column.id) } }
+                    }
+                } label: {
+                    Label(columns.first { $0.id == session.latest.columnId }?.name ?? session.latest.columnId,
+                          systemImage: "chevron.down")
+                        .labelStyle(.titleAndIcon)
+                }
+                .accessibilityIdentifier("card.move")
+                .accessibilityLabel("Move from " + (columns.first { $0.id == session.latest.columnId }?.name ?? session.latest.columnId))
+                .disabled(frozen || columns.count < 2)
+            }
             ToolbarItem(placement: .primaryAction) {
                 Button("Save") { Task { await session.save() } }
                     .disabled(frozen || !session.conflicts.isEmpty || !session.dirty)
                     .keyboardShortcut("s", modifiers: .command)
                     .accessibilityIdentifier("card.save")
+            }
+            ToolbarItem(placement: .secondaryAction) {
+                Button(sourceMode ? "Show Document" : "Edit Markdown source") {
+                    focusLine = nil
+                    sourceMode.toggle()
+                }
+            }
+            ToolbarItem(placement: .secondaryAction) {
+                if !session.projectReadOnly && session.latest.archivedAt == nil {
+                    Button(session.latest.isBlocked ? "Unblock" : "Block") {
+                        Task { await session.changeState(.blocked(!session.latest.isBlocked)) }
+                    }.disabled(frozen)
+                }
+            }
+            ToolbarItem(placement: .secondaryAction) {
+                if !session.projectReadOnly {
+                    Button(session.latest.archivedAt == nil ? "Archive Card" : "Restore Card", role: session.latest.archivedAt == nil ? .destructive : nil) {
+                        Task { await session.changeState(.archived(session.latest.archivedAt == nil)) }
+                    }.disabled(session.busy || session.unresolvedOperation || session.pending.confirmed != nil || session.unavailable || session.legacyNeedsScope || session.loadFailed)
+                }
             }
             ToolbarItem(placement: .secondaryAction) {
                 Button("Revert", role: .destructive) { confirmingRevert = true }

@@ -48,6 +48,17 @@ Record the walkthrough with the original and final Markdown, both board views, a
 
 This plan assumes a team groups work within one workspace. Shared access for several people needs a membership decision. The next client iteration brings the rendered page to Mac and iPhone using the same document fixtures and contract findings. A later board iteration can add creation directly from a team view once the destination-project choice has been tried with users.
 
+## Native iteration for iPhone and Mac
+
+Use the same card identity, document bytes and pinned contract across the web, CLI and native apps. The native editor uses the system text view. Opening the card from a team board loads its home project and the same local draft as opening it from the project board. [Native before and after wireframes](card-document-wireframes/v3/native-before-and-after.pdf)
+
+| Step | Interaction | Acceptance check |
+| --- | --- | --- |
+| 1. Replace the six content fields | Create or open a card. Write the heading and body on a single rendered page. Choose **Edit Markdown source** to change descriptive metadata. | Edit one paragraph on iPhone. Save, reopen on Mac, and compare the exact source, including unfamiliar keys and Markdown in untouched paragraphs. |
+| 2. Keep state controls on the card | Choose the current column to move. Use the action menu to block, unblock, archive or restore. Save writes content. | Request a move that needs an acceptance check. Open the finding, edit and save. Check the original column before explicitly requesting the move again. |
+| 3. Make team navigation a second entry point | Open **Team boards** in the workspace. Choose a team, then a card under its home project and column. | Change the team in Markdown on Mac. Reopen the card from the new team on the web. Verify its identity, column, blocked flag and iPhone paragraph. |
+| 4. Release both apps | Build and sign the Mac and iPhone apps with the existing private development profiles. | Run native and hosted checks, inspect the signed bundle IDs and entitlements, and publish the source release. Physical installation and audience follow the selected distribution channel. |
+
 [editing]: https://github.com/Surfaces-Platform/kanban.cards/blob/f09391df72cb8432b15966e6066b9a06ccc3f47c/docs/shared-interactions/slice-1.md#L3
 [legacy]: https://github.com/Surfaces-Platform/kanban.cards/blob/f09391df72cb8432b15966e6066b9a06ccc3f47c/tests/state-store.test.ts#L36
 [roundtrip]: https://github.com/Surfaces-Platform/kanban.cards/blob/f09391df72cb8432b15966e6066b9a06ccc3f47c/tests/browser/context-dock.spec.ts#L115

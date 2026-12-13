@@ -47,6 +47,11 @@ struct Card: Codable, Identifiable, Hashable, Sendable {
     var createdAt: String
     var updatedAt: String
     var comments: [Comment]
+    var document: String? = nil
+    var contractId: String? = nil
+    var team: String? = nil
+    var blocked: Bool? = nil
+    var isBlocked: Bool { blocked ?? !blockedReason.isEmpty }
 }
 
 struct ActivityActor: Codable, Hashable, Sendable {
@@ -93,6 +98,8 @@ struct Project: Codable, Identifiable, Hashable, Sendable {
     var columns: [Column]
     var cards: [Card]
     var activity: [Activity]
+    var defaultContractId: String? = nil
+    var reviewColumnId: String? = nil
     var revision: Int
     var archivedAt: String?
     var createdAt: String
@@ -112,6 +119,10 @@ struct CardDraft: Codable, Equatable, Sendable {
     var position: Double
     var archivedAt: String?
     var externalKey: String?
+
+    // Absent in drafts retained by versions that edited individual projections.
+    var document: String? = nil
+    var savedDocumentChoice: String? = nil
 
     init(columnId: String) {
         id = nil
@@ -141,6 +152,59 @@ struct CardDraft: Codable, Equatable, Sendable {
         position = card.position
         archivedAt = card.archivedAt
         externalKey = card.externalKey
+        if let source = card.document { setDocument(source) }
+    }
+
+    init(canonicalCard card: Card) {
+        self.init(card: card)
+        if document == nil { setDocument(canonicalSource) }
+    }
+
+    /// Older native callers may still edit the projections directly. Apply just
+    /// those changes to the original source so unknown frontmatter survives.
+    var canonicalSource: String {
+        guard let document else {
+            return NativeCardDocumentCodec.legacy(title: title, body: body,
+                nextActor: nextActor?.rawValue, nextAction: nextAction,
+                priority: priority?.rawValue, blocker: blockedReason)
+        }
+        guard let values = NativeCardDocumentCodec.values(document) else { return document }
+        var changes: [String: String?] = [:]
+        if !title.utf8.elementsEqual(values.title.utf8) { changes["title"] = title }
+        if !body.utf8.elementsEqual(values.body.utf8) { changes["body"] = body }
+        if nextActor != values.nextActor.flatMap(CardNextActor.init(rawValue:)) { changes.updateValue(nextActor?.rawValue, forKey: "nextActor") }
+        if nextAction != values.nextAction { changes["nextAction"] = nextAction }
+        if priority != values.priority.flatMap(CardPriority.init(rawValue:)) { changes.updateValue(priority?.rawValue, forKey: "priority") }
+        if blockedReason != values.blocker { changes["blocker"] = blockedReason }
+        return changes.isEmpty ? document : NativeCardDocumentCodec.updating(document, changes: changes) ?? document
+    }
+
+    mutating func setDocument(_ source: String) {
+        if let choice = savedDocumentChoice, let document, !source.utf8.elementsEqual(document.utf8) {
+            savedDocumentChoice = NativeCardDocumentCodec.merge(base: document, draft: choice, saved: source).draft
+        }
+        document = source
+        guard let values = NativeCardDocumentCodec.values(source) else { return }
+        title = values.title
+        body = values.body
+        nextActor = values.nextActor.flatMap(CardNextActor.init(rawValue:))
+        nextAction = values.nextAction
+        priority = values.priority.flatMap(CardPriority.init(rawValue:))
+        blockedReason = values.blocker
+    }
+
+    private func migratedSource(relativeTo baseline: Card) -> String {
+        guard document == nil, let baseSource = baseline.document else { return canonicalSource }
+        // A retained legacy draft knew only the old API projections, including a
+        // blockedReason which could be empty despite a saved blocker explanation.
+        var changes: [String: String?] = [:]
+        if title != baseline.title { changes["title"] = title }
+        if body != baseline.body { changes["body"] = body }
+        if nextActor != baseline.nextActor { changes.updateValue(nextActor?.rawValue, forKey: "nextActor") }
+        if nextAction != baseline.nextAction { changes["nextAction"] = nextAction }
+        if priority != baseline.priority { changes.updateValue(priority?.rawValue, forKey: "priority") }
+        if blockedReason != baseline.blockedReason { changes["blocker"] = blockedReason }
+        return changes.isEmpty ? baseSource : NativeCardDocumentCodec.updating(baseSource, changes: changes) ?? canonicalSource
     }
 }
 
@@ -236,10 +300,11 @@ enum ServerTimestamp {
 
 // Shared SI-005/SI-007/SI-008/SI-009 domain reconciliation. Platform UI stays separate.
 enum CardDraftField: String, Codable, CaseIterable, Hashable, Sendable {
-    case title, body, nextActor, nextAction, priority, blockedReason, placement
+    case title, body, nextActor, nextAction, priority, blockedReason, placement, document
 
     var label: String {
         switch self {
+        case .document: "Document"
         case .title: "Title"
         case .body: "Description"
         case .nextActor: "Next actor"
@@ -261,6 +326,7 @@ struct CardDraftReconciliation: Sendable {
 extension CardDraft {
     func matches(_ other: CardDraft, field: CardDraftField) -> Bool {
         switch field {
+        case .document: canonicalSource.utf8.elementsEqual(other.canonicalSource.utf8)
         case .title: title == other.title
         case .body: body == other.body
         case .nextActor: nextActor == other.nextActor
@@ -273,6 +339,9 @@ extension CardDraft {
 
     mutating func adopt(_ other: CardDraft, field: CardDraftField) {
         switch field {
+        case .document:
+            setDocument(savedDocumentChoice ?? other.canonicalSource)
+            savedDocumentChoice = nil
         case .title: title = other.title
         case .body: body = other.body
         case .nextActor: nextActor = other.nextActor
@@ -285,6 +354,7 @@ extension CardDraft {
 
     func value(for field: CardDraftField) -> String {
         switch field {
+        case .document: canonicalSource
         case .title: title
         case .body: body
         case .nextActor: nextActor?.label ?? "Unassigned"
@@ -302,7 +372,29 @@ extension CardDraft {
         var conflicts = Set<CardDraftField>()
         var localChanged = Set<CardDraftField>()
         var serverChanged = Set<CardDraftField>()
-        for field in CardDraftField.allCases {
+        let usesDocument = document != nil || base.document != nil || latest.document != nil
+        if usesDocument {
+            let baseSource = original.canonicalSource
+            let localSource = migratedSource(relativeTo: base)
+            let savedSource = saved.canonicalSource
+            let merge = NativeCardDocumentCodec.merge(base: baseSource, draft: localSource, saved: savedSource)
+            merged.savedDocumentChoice = nil
+            merged.setDocument(merge.draft)
+            if !baseSource.utf8.elementsEqual(localSource.utf8) { localChanged.insert(.document) }
+            if !baseSource.utf8.elementsEqual(savedSource.utf8) { serverChanged.insert(.document) }
+            if let choice = savedDocumentChoice {
+                let alternate = NativeCardDocumentCodec.merge(base: baseSource, draft: choice, saved: savedSource)
+                if !merge.draft.utf8.elementsEqual(alternate.saved.utf8) {
+                    merged.savedDocumentChoice = alternate.saved
+                    conflicts.insert(.document)
+                }
+            } else if merge.conflict {
+                merged.savedDocumentChoice = merge.saved
+                conflicts.insert(.document)
+            }
+        }
+        let fields = usesDocument ? [CardDraftField.placement] : editableFields + [.placement]
+        for field in fields {
             let local = !matches(original, field: field)
             let remote = !saved.matches(original, field: field)
             if local { localChanged.insert(field) }
@@ -326,10 +418,19 @@ extension CardDraft {
     }
 
     var editableFields: [CardDraftField] {
-        [.title, .body, .nextActor, .nextAction, .priority, .blockedReason]
+        document != nil ? [.document] : [.title, .body, .nextActor, .nextAction, .priority, .blockedReason]
+    }
+
+    /// A pre-document PATCH submitted six projections. Its readback cannot depend
+    /// on newer metadata that the original request never sent.
+    func matchesSubmittedText(on card: Card) -> Bool {
+        if document != nil { return matches(CardDraft(card: card), field: .document) }
+        return title == card.title && body == card.body && nextActor == card.nextActor
+            && nextAction == card.nextAction && priority == card.priority && blockedReason == card.blockedReason
     }
 
     func matchesEditableFields(of other: CardDraft) -> Bool {
-        editableFields.allSatisfy { matches(other, field: $0) }
+        if document != nil || other.document != nil { return matches(other, field: .document) }
+        return editableFields.allSatisfy { matches(other, field: $0) }
     }
 }

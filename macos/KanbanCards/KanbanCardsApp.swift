@@ -3,7 +3,15 @@ import SwiftUI
 
 @main
 struct KanbanCardsApp: App {
-    @State private var model = AppModel()
+    @State private var model = initialModel()
+
+    private static func initialModel() -> AppModel {
+        #if DEBUG
+        // A hosted unit-test window must never restore the user's Keychain session.
+        if NSClassFromString("XCTestCase") != nil { return AppModel(demo: true) }
+        #endif
+        return AppModel()
+    }
     @NSApplicationDelegateAdaptor(DraftRecoveryApplicationDelegate.self) private var recoveryDelegate
 
     init() {

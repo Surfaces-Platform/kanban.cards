@@ -63,6 +63,7 @@ export interface BrowserHarness {
 }
 
 export interface BrowserHarnessOptions {
+  savedWorkspace?: string;
   sessionTtlSeconds?: number;
 }
 
@@ -91,6 +92,7 @@ export async function assertChromiumInstalled(): Promise<void> {
 export async function startBrowserHarness(options: BrowserHarnessOptions = {}): Promise<BrowserHarness> {
   const temporaryDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "kanban-context-dock-browser-"));
   const dataPath = path.join(temporaryDirectory, "workspace.json");
+  if (options.savedWorkspace) await fs.copyFile(options.savedWorkspace, dataPath);
   const repositoryRoot = path.resolve(__dirname, "../../..");
   const server = createServer(createApp({
     apiToken: OWNER_KEY,

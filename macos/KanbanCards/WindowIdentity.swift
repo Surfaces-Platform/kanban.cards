@@ -60,7 +60,7 @@ struct CardFilter: Equatable {
         (includesArchived || card.archivedAt == nil)
         && (actor == "all" || (card.nextActor?.rawValue ?? "unassigned") == actor)
         && (priority == "all" || (card.priority?.rawValue ?? "unset") == priority)
-        && (blocked == "all" || (card.blockedReason.isEmpty ? "false" : "true") == blocked)
+        && (blocked == "all" || (card.isBlocked ? "true" : "false") == blocked)
         && (search.isEmpty || card.title.localizedStandardContains(search)
             || card.body.localizedStandardContains(search) || card.nextAction.localizedStandardContains(search))
     }
