@@ -1716,9 +1716,12 @@ body[data-state="empty-workspace"] .workbench {
 
 .card-inspector .surface-field {
   gap: 0;
+  min-inline-size: 0;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .card-inspector .surface-control {
+  min-inline-size: 0;
   background: transparent;
   border: 1px solid transparent;
   box-shadow: none;
@@ -2081,6 +2084,23 @@ body[data-state="empty-workspace"] .workbench {
   }
 }
 
+/* Keep the recovery controls in one row whenever they fit on a phone.
+   The fixed retry target must not displace the focused document underneath. */
+@media (max-width: 28rem) {
+  .inspector-toolbar-actions {
+    gap: 0;
+  }
+
+  .inspector-toolbar[data-refresh-failed="true"] {
+    gap: 0.25rem;
+  }
+
+  .inspector-toolbar[data-refresh-failed="true"] .inspector-tab {
+    min-inline-size: 2.75rem;
+    padding-inline: var(--jk-space-2);
+  }
+}
+
 @media (max-width: 24rem) {
   .header-primary .product-name {
     font-size: 0.82rem;
@@ -2088,15 +2108,6 @@ body[data-state="empty-workspace"] .workbench {
 
   .header-project-switcher {
     max-inline-size: 11rem;
-  }
-
-  .inspector-toolbar-actions {
-    gap: 0;
-  }
-
-  .inspector-toolbar[data-refresh-failed="true"] .inspector-tab {
-    min-inline-size: 2.75rem;
-    padding-inline: var(--jk-space-2);
   }
 
   .description-field-header {
