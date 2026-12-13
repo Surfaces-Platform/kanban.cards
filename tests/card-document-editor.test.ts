@@ -148,3 +148,14 @@ test("choosing either conflicting title retains a first-ever metadata header add
   assert.equal(result.draft, updateCardDocument(saved, { title: "My choice after a race" }));
   assert.equal(result.saved, saved);
 });
+
+test("pasting a blockquote with a hard line break retains exactly one level of quotation", () => {
+  const source = "> First line.  \n> Second line.";
+  const body = new MarkdownBody("");
+  const quoted = new MarkdownBody(source).doc.firstChild!;
+  const pastedQuote = quoted.type.create(null, quoted.content);
+  const pasted = EditorState.create({ doc: body.doc }).tr.replaceWith(0, body.doc.content.size, pastedQuote);
+  const saved = body.write(pasted.doc);
+  assert.equal(saved, "> First line.\\\n> Second line.");
+  assert.deepEqual(new MarkdownBody(saved).doc.toJSON(), new MarkdownBody(source).doc.toJSON());
+});

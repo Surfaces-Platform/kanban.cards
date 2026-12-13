@@ -2,7 +2,7 @@ import { diffChars } from "diff";
 import { Schema, Slice, type Node as RichNode } from "prosemirror-model";
 import { EditorState, TextSelection } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
-import { MarkdownParser, defaultMarkdownParser, defaultMarkdownSerializer, schema as commonmark } from "prosemirror-markdown";
+import { MarkdownParser, MarkdownSerializer, defaultMarkdownParser, defaultMarkdownSerializer, schema as commonmark } from "prosemirror-markdown";
 import { baseKeymap, toggleMark } from "prosemirror-commands";
 import { keymap } from "prosemirror-keymap";
 import { history, redo, undo } from "prosemirror-history";
@@ -35,8 +35,22 @@ const marks = commonmark.spec.marks.update("link", {
 });
 const schema = new Schema({ nodes, marks });
 const parser = new MarkdownParser(schema, defaultMarkdownParser.tokenizer, defaultMarkdownParser.tokens);
+const serializer = new MarkdownSerializer({
+  ...defaultMarkdownSerializer.nodes,
+  hard_break(state, node, parent, index) {
+    // Queue the break as inline text. Writing a block delimiter while inline
+    // content is buffered can duplicate the surrounding quote or list prefix.
+    for (let next = index + 1; next < parent.childCount; next++) {
+      if (parent.child(next).type !== node.type) {
+        state.text("\\\n", false);
+        break;
+      }
+    }
+  }
+}, defaultMarkdownSerializer.marks);
+
 function serialize(node: RichNode | RichNode[]): string {
-  return defaultMarkdownSerializer.serialize(schema.topNodeType.create(null, node));
+  return serializer.serialize(schema.topNodeType.create(null, node));
 }
 
 interface Block { node: RichNode; before: string; raw: string; synthetic: boolean }
@@ -108,7 +122,7 @@ function editBlock(block: Block, group: RichNode[], environment: object, newline
   const expected = parser.parse(newText);
   function preservesContent(candidate: string): boolean {
     const parsed = parser.parse(candidate, environment);
-    return parsed.childCount === group.length && (defaultMarkdownSerializer.serialize(parsed) === newText || parsed.content.eq(expected.content));
+    return parsed.childCount === group.length && (serializer.serialize(parsed) === newText || parsed.content.eq(expected.content));
   }
   // Preserve inline syntax for ordinary edits inside an existing block. Locate
   // the edit with surrounding context, and verify its CommonMark interpretation.
