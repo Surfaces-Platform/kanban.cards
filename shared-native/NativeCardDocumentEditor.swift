@@ -434,6 +434,13 @@ extension DocumentTextSurface: UIViewRepresentable {
         view.smartQuotesType = .no
         view.smartDashesType = .no
         view.allowsEditingTextAttributes = false
+        let toolbar = UIToolbar()
+        let done = UIBarButtonItem(barButtonSystemItem: .done, target: view, action: #selector(UIResponder.resignFirstResponder))
+        done.accessibilityIdentifier = "card.dismiss-keyboard"
+        done.accessibilityLabel = NSLocalizedString("Done", comment: "Dismiss the card document keyboard")
+        toolbar.items = [.flexibleSpace(), done]
+        toolbar.sizeToFit()
+        view.inputAccessoryView = toolbar
         view.delegate = context.coordinator
         context.coordinator.refresh(self, in: view)
         return view

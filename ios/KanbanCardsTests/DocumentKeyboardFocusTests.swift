@@ -80,6 +80,14 @@ final class DocumentKeyboardFocusTests: XCTestCase {
         try await waitUntil { draft.document.isEmpty && view.isFirstResponder }
         view.insertText("# Next\n\nEdited")
         try await waitUntil { draft.document == "# Next\n\nEdited" && view.isFirstResponder }
+        let toolbar = try XCTUnwrap(view.inputAccessoryView as? UIToolbar)
+        try await waitUntil { toolbar.window != nil && toolbar.bounds.height > 0 }
+        let done = try XCTUnwrap(toolbar.items?.first { $0.accessibilityIdentifier == "card.dismiss-keyboard" })
+        XCTAssertEqual(done.accessibilityLabel, "Done")
+        let action = try XCTUnwrap(done.action)
+        XCTAssertTrue(UIApplication.shared.sendAction(action, to: done.target, from: done, for: nil))
+        try await waitUntil { !view.isFirstResponder }
+        XCTAssertEqual(draft.document, "# Next\n\nEdited")
         draft.editable = false
         try await waitUntil { !view.isEditable }
         XCTAssertTrue(view.accessibilityTraits.contains(.notEnabled))

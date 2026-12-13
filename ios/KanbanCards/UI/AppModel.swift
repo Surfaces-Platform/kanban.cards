@@ -138,12 +138,19 @@ final class AppModel {
             }
             if ProcessInfo.processInfo.arguments.contains("--demo-creation-recovery-metadata") {
                 var cardDraft = CardDraft(columnId: "doing")
-                cardDraft.title = "Card with saved details"
-                cardDraft.body = "Review every saved detail before copying."
-                cardDraft.nextActor = .agent
-                cardDraft.priority = .high
-                cardDraft.nextAction = "Review the saved plan"
-                cardDraft.blockedReason = "Waiting for approval"
+                cardDraft.setDocument("""
+                    ---
+                    team: Studio
+                    review_reference: "Q4-27" # retained by the author
+                    next_actor: agent
+                    priority: High
+                    next_action: Review the saved plan
+                    blocker: Waiting for approval
+                    ---
+                    # Card with saved details
+
+                    Review every saved detail before copying.
+                    """)
                 try? drafts.save(PendingCardDraft(draft: cardDraft, key: "demo-details-request"),
                     ownerID: "demo-owner", resourceKey: "card:\(project.id):new")
             }

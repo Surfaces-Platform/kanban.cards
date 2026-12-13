@@ -101,7 +101,8 @@ jobs:
             -resultBundlePath .local/iphone-ui.xcresult -parallel-testing-enabled NO \
             -collect-test-diagnostics never CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
             -only-testing:KanbanCardsUITests/NativeWorkflowTests/testCreateProjectAndCard \
-            -only-testing:KanbanCardsUITests/NativeWorkflowTests/testSI001SI005DirectEditingExplicitSaveAndSeparateMove test
+            -only-testing:KanbanCardsUITests/NativeWorkflowTests/testSI001SI005DirectEditingExplicitSaveAndSeparateMove \
+            -only-testing:KanbanCardsUITests/NativeWorkflowTests/testSI004LocalFailureExposesStandardCopyExportAndPreventsSilentClose test
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

@@ -4,6 +4,22 @@ import XCTest
 enum DocumentEditorActions {
     static func document(_ app: XCUIApplication) -> XCUIElement { app.textViews["card.document"] }
 
+    static func dismissKeyboardIntroduction(in app: XCUIApplication) {
+        // A fresh simulator can present the system QuickPath tutorial over the
+        // form. Its Continue button belongs to the keyboard, not the app.
+        let introduction = app.otherElements["UIContinuousPathIntroductionView"]
+        let next = introduction.buttons["Continue"]
+        if next.exists && next.isHittable { next.tap() }
+    }
+
+    static func dismissDocumentKeyboard(in app: XCUIApplication) {
+        dismissKeyboardIntroduction(in: app)
+        let done = app.buttons["card.dismiss-keyboard"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 5), app.debugDescription)
+        done.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), app.debugDescription)
+    }
+
     static func action(_ title: String, in app: XCUIApplication) {
         let action = app.buttons[title].firstMatch
         if !action.exists || !action.isHittable {
@@ -43,6 +59,7 @@ enum DocumentEditorActions {
     static func replaceSource(_ text: String, in app: XCUIApplication) {
         let field = showSource(in: app)
         field.tap()
+        dismissKeyboardIntroduction(in: app)
         field.press(forDuration: 1.1)
         let candidates = [app.menuItems["Select All"].firstMatch, app.buttons["Select All"].firstMatch,
                           app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Select All")).firstMatch]

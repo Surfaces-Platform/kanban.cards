@@ -71,7 +71,8 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertTrue(title.waitForExistence(timeout: 5))
         DocumentEditorActions.replaceSource("# Only in this running app", in: app)
         XCTAssertFalse(app.buttons["Close"].isEnabled)
-        dismissKeyboard(in: app)
+        title.tap()
+        DocumentEditorActions.dismissDocumentKeyboard(in: app)
         // Recovery controls precede the fields. The old generic reveal helper
         // scrolled past them toward the end of the Form when they were hidden.
         reveal(app.buttons["Copy draft"], in: app, towardTop: true)
@@ -120,7 +121,9 @@ final class NativeWorkflowTests: XCTestCase {
         app.buttons["New Card"].tap()
         let title = DocumentEditorActions.document(app)
         XCTAssertTrue(title.waitForExistence(timeout: 5))
-        title.coordinate(withNormalizedOffset: CGVector(dx: 0.10, dy: 0.035)).tap(); title.typeText("New work")
+        title.coordinate(withNormalizedOffset: CGVector(dx: 0.10, dy: 0.035)).tap()
+        DocumentEditorActions.dismissKeyboardIntroduction(in: app)
+        title.typeText("New work")
         app.buttons["Create"].tap()
         XCTAssertTrue(app.staticTexts["New work"].waitForExistence(timeout: 5))
     }
@@ -168,11 +171,6 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["iPhone app"].firstMatch.waitForExistence(timeout: 15))
         app.staticTexts["iPhone app"].firstMatch.tap()
         app.staticTexts["Review the iPhone app"].firstMatch.tap()
-    }
-    private func dismissKeyboard(in app: XCUIApplication) {
-        guard app.keyboards.firstMatch.exists else { return }
-        app.swipeDown()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), app.debugDescription)
     }
     private func reveal(_ element: XCUIElement, in app: XCUIApplication, towardTop: Bool = false) {
         for _ in 0..<10 {

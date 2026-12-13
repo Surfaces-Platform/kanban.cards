@@ -41,7 +41,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [baseline, creation]
+        suite: [baseline, creation, recovery]
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.app/Contents/Developer
 
@@ -72,11 +72,26 @@ jobs:
           TEST_SUITE: ${{ matrix.suite }}
           SIMULATOR_ID: ${{ steps.simulator.outputs.id }}
         run: |
-          if [ "$TEST_SUITE" = creation ]; then
-            test_selection='-only-testing:KanbanCardsUITests/CreationFlowTests'
-          else
-            test_selection='-skip-testing:KanbanCardsUITests/CreationFlowTests'
-          fi
+          creation_class=KanbanCardsUITests/CreationFlowTests
+          recovery_cases=(
+            testBoundLegacyBackupRemainsUsableWhenScopedCopyIsDamagedAfterRelaunch
+            testCheckingUncertainSaveShowsProgressUntilItIsConfirmed
+            testDiscardRemovesOnlyCurrentDraftAndNeverCreatesServerWork
+            testOpeningAnotherDraftClearsThePreviousDraftsServerError
+            testUnknownOriginDraftCanBeCopiedWithoutClaimingItsOriginOrRemovingOriginal
+            testUnreadOldDraftDoesNotBlockSuccessfulFreshCreationAndSurvivesRelaunch
+          )
+          case "$TEST_SUITE" in
+            baseline) test_selection=("-skip-testing:$creation_class") ;;
+            creation)
+              test_selection=("-only-testing:$creation_class")
+              for name in "${recovery_cases[@]}"; do test_selection+=("-skip-testing:$creation_class/$name"); done
+              ;;
+            recovery)
+              test_selection=()
+              for name in "${recovery_cases[@]}"; do test_selection+=("-only-testing:$creation_class/$name"); done
+              ;;
+          esac
           xcodebuild -project ios/KanbanCards.xcodeproj \
             -scheme KanbanCards -configuration Debug \
             -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
@@ -84,7 +99,7 @@ jobs:
             -resultBundlePath ".local/ios/$TEST_SUITE.xcresult" \
             -parallel-testing-enabled NO -collect-test-diagnostics never \
             CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM='' \
-            "$test_selection" test
+            "${test_selection[@]}" test
 
       - name: Upload failed native test results
         if: failure()

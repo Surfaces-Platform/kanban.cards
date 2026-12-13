@@ -39,6 +39,7 @@ protocol CreationPayload: Codable, Equatable {
     static var itemName: String { get }
     var previewTitle: String { get }
     var previewBody: String { get }
+    var previewMarkdown: String? { get }
     var exportText: String { get }
     var hasContent: Bool { get }
     var canCreate: Bool { get }
@@ -52,10 +53,15 @@ protocol CreationPayload: Codable, Equatable {
     mutating func rejectRequest()
 }
 
+extension CreationPayload {
+    var previewMarkdown: String? { nil }
+}
+
 extension PendingCardDraft: CreationPayload {
     static var itemName: String { "Card" }
     var previewTitle: String { draft.title.isEmpty ? "Untitled card" : draft.title }
     var previewBody: String { draft.body }
+    var previewMarkdown: String? { draft.document == nil ? nil : draft.canonicalSource }
     func previewDetails(columnName: String) -> [CreationPreviewDetail] {
         [
             CreationPreviewDetail(label: "Column", value: columnName),
@@ -487,6 +493,16 @@ private struct CreationEditor<Payload: CreationPayload, Fields: View>: View {
                                             Text(detail.value).textSelection(.enabled)
                                         }.accessibilityElement(children: .combine)
                                             .accessibilityIdentifier("recovery.detail.\(detail.id)")
+                                    }
+                                }
+                            }
+                            if let source = payload.previewMarkdown {
+                                Section {
+                                    DisclosureGroup("Markdown source") {
+                                        Text(verbatim: source)
+                                            .font(.body.monospaced())
+                                            .textSelection(.enabled)
+                                            .accessibilityIdentifier("recovery.markdown-source")
                                     }
                                 }
                             }

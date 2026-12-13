@@ -354,6 +354,16 @@ final class CreationFlowTests: XCTestCase {
             XCTAssertTrue(
                 row.label.contains(value), "Preview must show retained \(detail): \(row.label)")
         }
+        let disclosure = app.buttons["Markdown source"]
+        reveal(disclosure, in: app)
+        disclosure.tap()
+        let preview = app.descendants(matching: .any).matching(identifier: "recovery.markdown-source").firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 5), app.debugDescription)
+        let previewSource = preview.value as? String ?? preview.label
+        XCTAssertTrue(previewSource.contains("team: Studio"))
+        XCTAssertTrue(previewSource.contains("review_reference: \"Q4-27\" # retained by the author"))
+        XCTAssertTrue(previewSource.hasSuffix("Review every saved detail before copying."))
+        disclosure.tap()
         attach(app, named: "Saved Card preview discloses all copied details")
         let copy = app.buttons["recovery.copy"]
         reveal(copy, in: app)
@@ -362,9 +372,7 @@ final class CreationFlowTests: XCTestCase {
         DocumentEditorActions.assertTitle("Card with saved details", in: app)
         DocumentEditorActions.assertBody("Review every saved detail before copying.", in: app)
         let source = DocumentEditorActions.showSource(in: app).value as? String ?? ""
-        for value in ["next_actor:", "agent", "priority:", "High", "next_action:", "Review the saved plan", "blocker:", "Waiting for approval"] {
-            XCTAssertTrue(source.contains(value), "The copied document must preserve \(value)")
-        }
+        XCTAssertEqual(Array(source.utf8), Array(previewSource.utf8))
         attach(app, named: "Copied Card retains the details shown in its preview")
     }
 
@@ -498,6 +506,7 @@ final class CreationFlowTests: XCTestCase {
         if kind == .card {
             let doc = DocumentEditorActions.document(app)
             doc.coordinate(withNormalizedOffset: CGVector(dx: 0.10, dy: 0.035)).tap()
+            DocumentEditorActions.dismissKeyboardIntroduction(in: app)
             let content = title + "\n" + body
             if pacedTyping {
                 for character in content { doc.typeText(String(character)) }
@@ -654,10 +663,20 @@ final class CreationFlowTests: XCTestCase {
     private func reveal(_ element: XCUIElement, in app: XCUIApplication, towardTop: Bool = false) {
         for _ in 0..<10 {
             if element.exists && element.isHittable { return }
+            DocumentEditorActions.dismissKeyboardIntroduction(in: app)
+            let done = app.buttons["card.dismiss-keyboard"].firstMatch
+            if done.exists && done.isHittable {
+                DocumentEditorActions.dismissDocumentKeyboard(in: app)
+                continue
+            }
+            // Scroll the Form gutter. A drag inside a long card scrolls the
+            // document and leaves recovery controls in the same position.
+            let top = app.coordinate(withNormalizedOffset: CGVector(dx: 0.045, dy: 0.35))
+            let bottom = app.coordinate(withNormalizedOffset: CGVector(dx: 0.045, dy: 0.70))
             if towardTop || (element.exists && element.frame.minY < 0) {
-                app.swipeDown()
+                top.press(forDuration: 0.05, thenDragTo: bottom)
             } else {
-                app.swipeUp()
+                bottom.press(forDuration: 0.05, thenDragTo: top)
             }
         }
         XCTAssertTrue(element.exists && element.isHittable, app.debugDescription)
@@ -667,6 +686,7 @@ final class CreationFlowTests: XCTestCase {
         _ field: XCUIElement, with value: String, pacedTyping: Bool = false
     ) {
         field.tap()
+        if let app = runningApp { DocumentEditorActions.dismissKeyboardIntroduction(in: app) }
         let existing = field.value as? String ?? ""
         if !existing.isEmpty && existing != field.placeholderValue {
             // Use the visible native edit menu. Simulator keyboard shortcuts
