@@ -28,7 +28,8 @@ async function fixture(run: (h: Awaited<ReturnType<typeof harness>>) => Promise<
 async function harness() {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "kanban-native-onboarding-"));
   const dataPath = path.join(directory, "access.json");
-  let clock = new Date("2026-10-21T12:00:00.000Z");
+  // The resource router checks token lifetime against wall time.
+  let clock = new Date();
   const store = createFileAccessStore(dataPath, { now: () => clock });
   const app = express();
   app.use(express.json());

@@ -1,3 +1,6 @@
+import { CardDocumentError, documentFromLegacy } from "./card-document";
+import { cardContracts, contractId, validateReviewBinding, validateCardAtColumn } from "./card-contracts";
+import { applyLegacyChanges, documentFields, legacyContentKeys, publicCard, publicProject, type LegacyCardContent } from "./card-record";
 import { safeObjectReturnPath } from "./object-urls";
 import { normalizeInitialProject, normalizeProjectIdea } from "./project-idea";
 import crypto from "node:crypto";
@@ -83,6 +86,7 @@ export interface CandidateHostFamilyOptions {
 
 interface HttpError extends Error {
   status?: number;
+  currentVersion?: number;
 }
 
 interface MutationResult {
@@ -654,7 +658,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
   });
   for (const [route, asset, contentType] of [...BRAND_PUBLIC_ASSETS, ...PUBLIC_WEBSITE_ASSETS]) app.get(route, sendStaticFile(staticDir, asset, contentType));
 
-  app.use(["/api/projects", "/api/activity"], (req, _res, next) => {
+  app.use(["/api/projects", "/api/activity", "/api/teams", "/api/contracts"], (req, _res, next) => {
     void (async () => {
       if (missingConfiguration.length) throw httpError(503, `Missing required configuration: ${missingConfiguration.join(", ")}.`);
       rejectWorkspaceSelectors(req, req.method !== "GET" && req.method !== "HEAD");
@@ -686,6 +690,36 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
     }
   }));
 
+  app.get("/api/contracts", (_req, res) => {
+    noStore(res);
+    res.json({ contracts: cardContracts });
+  });
+
+  app.get("/api/teams", asyncHandler(async (req, res) => {
+    noStore(res);
+    const { projects } = await requestStore(req).read();
+    const teams = new Set<string>();
+    for (const project of projects) {
+      if (project.archivedAt) continue;
+      for (const card of project.cards) if (!card.archivedAt && card.team) teams.add(card.team);
+    }
+    res.json({ teams: [...teams].sort() });
+  }));
+
+  app.get("/api/teams/:team", asyncHandler(async (req, res) => {
+    noStore(res);
+    const team = routeParam(req, "team");
+    const { projects } = await requestStore(req).read();
+    const groups = projects.filter(project => !project.archivedAt).flatMap(project => {
+      const cards = project.cards.filter(card => card.team === team && !card.archivedAt);
+      return cards.length ? [{ id: project.id, name: project.name, columns: project.columns, cards: cards.map(card => ({
+        id: card.id, title: card.title, columnId: card.columnId, position: card.position,
+        team: card.team, nextActor: card.nextActor, nextAction: card.nextAction, priority: card.priority, blocked: card.blocked
+      })) }] : [];
+    });
+    res.json({ team, projects: groups });
+  }));
+
   app.get("/api/projects", asyncHandler(async (req, res) => {
     noStore(res);
     const includeArchived = req.query.includeArchived === "true";
@@ -711,9 +745,10 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
         createdAt: now,
         updatedAt: now
       };
+      configureCardContracts(project, body);
       addActivity(project, actor, "project.created", `Created project ${project.name}.`);
       state.projects.push(project);
-      return { statusCode: 201, response: jsonValue({ project }) };
+      return { statusCode: 201, response: jsonValue({ project: publicProject(project) }) };
     }))).result;
     sendMutation(res, outcome);
   }));
@@ -722,7 +757,15 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
     noStore(res);
     const project = findProject(await requestStore(req).read(), routeParam(req, "projectId"));
     res.setHeader("ETag", quoteVersion(project.revision));
-    res.json({ project });
+    res.json({ project: publicProject(project) });
+  }));
+
+  app.get("/api/projects/:projectId/cards/:cardId", asyncHandler(async (req, res) => {
+    noStore(res);
+    const project = findProject(await requestStore(req).read(), routeParam(req, "projectId"));
+    const card = findCard(project, routeParam(req, "cardId"));
+    res.setHeader("ETag", quoteVersion(card.version));
+    res.json({ card: publicCard(card), projectRevision: project.revision });
   }));
 
   app.get("/api/projects/:projectId/cards", asyncHandler(async (req, res) => {
@@ -740,10 +783,10 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
       if (!includeArchived && card.archivedAt) return false;
       if (nextActor !== undefined && card.nextActor !== (nextActor === "unassigned" ? null : nextActor)) return false;
       if (priority !== undefined && card.priority !== (priority === "unset" ? null : priority)) return false;
-      if (blocked !== undefined && Boolean(card.blockedReason.trim()) !== (blocked === "true")) return false;
+      if (blocked !== undefined && (card.blocked ?? Boolean(card.blockedReason)) !== (blocked === "true")) return false;
       return true;
     });
-    res.json({ cards, projectRevision: project.revision });
+    res.json({ cards: cards.map(publicCard), projectRevision: project.revision });
   }));
 
   app.patch("/api/projects/:projectId", asyncHandler(async (req, res) => {
@@ -781,10 +824,11 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
         project.archivedAt = nullableTimestamp(body.archivedAt, "Project archivedAt");
         changed = true;
       }
+      if (configureCardContracts(project, body)) changed = true;
       if (!changed) throw httpError(400, "No supported project changes were provided.");
       touchProject(project);
       addActivity(project, actor, project.archivedAt ? "project.archived" : "project.updated", `Updated project ${project.name}.`);
-      return { project };
+      return { project: publicProject(project) };
     });
     res.setHeader("ETag", quoteVersion(result.project.revision));
     res.json(result);
@@ -803,7 +847,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
         if (existing) {
           return {
             statusCode: 200,
-            response: jsonValue({ card: existing, projectRevision: project.revision, deduplicated: true })
+            response: jsonValue({ card: publicCard(existing), projectRevision: project.revision, deduplicated: true })
           };
         }
       }
@@ -813,12 +857,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
       const card: Card = {
         id: makeId("card"),
         ...(externalKey ? { externalKey } : {}),
-        title: requiredString(body.title, "Card title"),
-        body: cardBodyText(body.body),
-        nextActor: nullableEnum(body.nextActor, ["human", "agent"], "Card nextActor"),
-        nextAction: cardMetadataText(body.nextAction, "Card nextAction"),
-        priority: nullableEnum(body.priority, ["High", "Medium", "Low"], "Card priority"),
-        blockedReason: cardMetadataText(body.blockedReason, "Card blockedReason"),
+        ...createCardContent(body, project),
         columnId,
         position: optionalPosition(body.position, nextCardPosition(project, columnId)),
         version: 1,
@@ -827,10 +866,11 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
         updatedAt: now,
         comments: []
       };
+      validateCardAtColumn(project, card);
       project.cards.push(card);
       touchProject(project);
       addActivity(project, actor, "card.created", `Created card ${card.title}.`, card.id);
-      return { statusCode: 201, response: jsonValue({ card, projectRevision: project.revision }) };
+      return { statusCode: 201, response: jsonValue({ card: publicCard(card), projectRevision: project.revision }) };
     }))).result;
     sendMutation(res, outcome);
   }));
@@ -846,32 +886,8 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
       assertProjectWritable(project);
       const card = findCard(project, cardId);
       assertVersion(card.version, expectedVersion, "Card");
-      let changed = false;
+      let changed = updateCardContent(card, project, body);
       let moved = false;
-      if (hasOwn(body, "title")) {
-        card.title = requiredString(body.title, "Card title");
-        changed = true;
-      }
-      if (hasOwn(body, "body")) {
-        card.body = cardBodyText(body.body);
-        changed = true;
-      }
-      if (hasOwn(body, "nextActor")) {
-        card.nextActor = nullableEnum(body.nextActor, ["human", "agent"], "Card nextActor");
-        changed = true;
-      }
-      if (hasOwn(body, "nextAction")) {
-        card.nextAction = cardMetadataText(body.nextAction, "Card nextAction");
-        changed = true;
-      }
-      if (hasOwn(body, "priority")) {
-        card.priority = nullableEnum(body.priority, ["High", "Medium", "Low"], "Card priority");
-        changed = true;
-      }
-      if (hasOwn(body, "blockedReason")) {
-        card.blockedReason = cardMetadataText(body.blockedReason, "Card blockedReason");
-        changed = true;
-      }
       if (hasOwn(body, "columnId")) {
         const columnId = requiredString(body.columnId, "Card columnId");
         if (!project.columns.some((column) => column.id === columnId)) throw httpError(400, "Card columnId does not exist in this project.");
@@ -889,11 +905,15 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
         changed = true;
       }
       if (!changed) throw httpError(400, "No supported card changes were provided.");
+      if (moved || hasOwn(body, "document") || hasOwn(body, "contractId") || legacyContentKeys.some(key => hasOwn(body, key))) {
+        validateCardAtColumn(project, card);
+      }
       touchCard(card);
       touchProject(project);
-      const action = card.archivedAt ? "card.archived" : moved ? "card.moved" : "card.updated";
+      let action = card.archivedAt ? "card.archived" : moved ? "card.moved" : "card.updated";
+      if (hasOwn(body, "blocked")) action = card.blocked ? "card.blocked" : "card.unblocked";
       addActivity(project, actor, action, `${formatAction(action)} ${card.title}.`, card.id);
-      return { card, projectRevision: project.revision };
+      return { card: publicCard(card), projectRevision: project.revision };
     });
     res.setHeader("ETag", quoteVersion(result.card.version));
     res.json(result);
@@ -1445,6 +1465,74 @@ function normalizeColumns(value: unknown, existing: Column[] | undefined): Colum
   return source.sort((left, right) => left.position - right.position);
 }
 
+function configureCardContracts(project: Project, body: UnknownRecord): boolean {
+  const newReview = hasOwn(body, "reviewColumnId");
+  if (newReview) {
+    if (body.reviewColumnId !== null && typeof body.reviewColumnId !== "string") throw httpError(400, "Review column must be a column ID or null.");
+    project.reviewColumnId = body.reviewColumnId as string | null;
+    if (project.reviewColumnId === "") throw httpError(400, "Review column must be a nonempty column ID or null.");
+  }
+  if (hasOwn(body, "defaultContractId")) project.defaultContractId = contractId(body.defaultContractId);
+  validateReviewBinding(project);
+  if (newReview) {
+    for (const card of project.cards) if (!card.archivedAt) validateCardAtColumn(project, card);
+  }
+  return newReview || hasOwn(body, "defaultContractId");
+}
+
+function legacyCardPatch(body: UnknownRecord): Partial<LegacyCardContent> {
+  const patch: Partial<LegacyCardContent> = {};
+  if (hasOwn(body, "title")) patch.title = requiredString(body.title, "Card title");
+  if (hasOwn(body, "body")) patch.body = cardBodyText(body.body);
+  if (hasOwn(body, "nextActor")) patch.nextActor = nullableEnum(body.nextActor, ["human", "agent"] as const, "Card nextActor");
+  if (hasOwn(body, "nextAction")) patch.nextAction = cardMetadataText(body.nextAction, "Card nextAction");
+  if (hasOwn(body, "priority")) patch.priority = nullableEnum(body.priority, ["High", "Medium", "Low"] as const, "Card priority");
+  if (hasOwn(body, "blockedReason")) patch.blockedReason = cardMetadataText(body.blockedReason, "Card blockedReason");
+  return patch;
+}
+
+function createCardContent(body: UnknownRecord, project: Project) {
+  const id = hasOwn(body, "contractId") ? contractId(body.contractId) : project.defaultContractId ?? "basic@1";
+  validateReviewBinding(project, id);
+  if (hasOwn(body, "blocked") && typeof body.blocked !== "boolean") throw httpError(400, "Card blocked must be a boolean.");
+  if (hasOwn(body, "document")) {
+    if (legacyContentKeys.some(key => hasOwn(body, key))) throw httpError(400, "Send document or legacy content fields, not both.");
+    if (typeof body.document !== "string") throw httpError(400, "Card document must be Markdown text.");
+    return documentFields(body.document, id, body.blocked === true);
+  }
+  const values: LegacyCardContent = {
+    title: requiredString(body.title, "Card title"), body: "", nextActor: null, nextAction: "",
+    priority: null, blockedReason: "", ...legacyCardPatch(body)
+  };
+  if (hasOwn(body, "blocked") && hasOwn(body, "blockedReason")) throw httpError(400, "Choose one way to set the initial blocked state.");
+  if (id === "basic@1" && !hasOwn(body, "contractId") && !hasOwn(body, "blocked")) return values;
+  return documentFields(documentFromLegacy(values), id, (body.blocked as boolean | undefined) ?? Boolean(values.blockedReason));
+}
+
+function updateCardContent(card: Card, project: Project, body: UnknownRecord): boolean {
+  // Document saves, state commands, and contract changes have distinct intent.
+  // The historical field-based API also accepts combined field/placement edits.
+  const modern = ["document", "contractId", "blocked"].filter(key => hasOwn(body, key));
+  if (modern.length) {
+    if (Object.keys(body).length !== 1) throw httpError(400, "Send document, blocked state, or contract as its own card operation.");
+    const source = hasOwn(body, "document") ? body.document : publicCard(card).document;
+    if (typeof source !== "string") throw httpError(400, "Card document must be Markdown text.");
+    const id = hasOwn(body, "contractId") ? contractId(body.contractId) : card.contractId ?? "basic@1";
+    const blocked = hasOwn(body, "blocked") ? body.blocked : card.blocked ?? Boolean(card.blockedReason);
+    if (typeof blocked !== "boolean") throw httpError(400, "Card blocked must be a boolean.");
+    validateReviewBinding(project, id);
+    Object.assign(card, documentFields(source, id, blocked));
+    return true;
+  }
+  const changes = legacyCardPatch(body);
+  if (!Object.keys(changes).length) return false;
+  // Legacy editors can submit every field with normalized browser newlines.
+  // Keep exact source bytes when the client did not change that text.
+  if (changes.body !== undefined && changes.body === cardBodyText(card.body)) delete changes.body;
+  applyLegacyChanges(card, changes);
+  return true;
+}
+
 function projectSummary(project: Project): UnknownRecord {
   return {
     id: project.id,
@@ -1504,7 +1592,7 @@ function requiredMatch(req: Request, label: string): number {
 }
 
 function assertVersion(actual: number, expected: number, resource: string): void {
-  if (actual !== expected) throw httpError(409, `${resource} changed since it was read. Refresh and reconcile before retrying.`);
+  if (actual !== expected) throw Object.assign(httpError(409, `${resource} changed since it was read. Refresh and reconcile before retrying.`), { currentVersion: actual });
 }
 
 function quoteVersion(value: number): string {
@@ -1708,6 +1796,8 @@ function isLoopbackHost(host: string): boolean {
 function formatAction(action: string): string {
   if (action === "card.moved") return "Moved";
   if (action === "card.archived") return "Archived";
+  if (action === "card.blocked") return "Blocked";
+  if (action === "card.unblocked") return "Unblocked";
   return "Updated";
 }
 
@@ -1770,7 +1860,11 @@ function errorHandler(): ErrorRequestHandler {
     const message = error instanceof Error && status < 500 ? error.message : "Internal server error.";
     if (status >= 500) console.error(error instanceof Error ? error.message : String(error));
     noStore(res);
-    res.status(status).json({ error: message });
+    res.status(status).json({
+      error: message,
+      ...(error instanceof CardDocumentError ? { findings: error.findings } : {}),
+      ...(isHttpError(error) && error.currentVersion !== undefined ? { currentVersion: error.currentVersion } : {})
+    });
   };
 }
 

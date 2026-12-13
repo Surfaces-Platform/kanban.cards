@@ -773,3 +773,75 @@ async function fetchJsonAllowError(url: string, init?: RequestInit): Promise<{ s
 function unwrap(value: any, key: string): any {
   return value?.[key] ?? value;
 }
+
+test("document and legacy writers share one card, while transitions validate the saved version atomically", async () => {
+  await withServer(async ({ baseUrl, token, restart, dataPath }) => {
+    const headers = { ...ownerHeaders(token, "document-tests"), "Content-Type": "application/json" };
+    const post = (url: string, value: unknown, extra = {}) => fetchJsonAllowError(url, { method: "POST", headers: { ...headers, ...extra }, body: JSON.stringify(value) });
+    const projects = baseUrl + "/api/projects";
+    const project = (await post(projects, { name: "Website", columns: [{ id: "doing", name: "Doing" }, { id: "review", name: "Review" }], reviewColumnId: "review" })).data.project;
+    const path = `/api/projects/${project.id}/cards`;
+    const cards = baseUrl + path;
+    const source = "---\r\n# untouched\r\ncustom: {marker: yes}\r\nteam: Release\r\nblocker: Waiting\r\nnext_action: Check links\r\nstatus: done\r\n---\r\n# Notes\r\n\r\n    code  \r\n";
+    const request = { document: source, contractId: "handoff@1" };
+    const key = { "Idempotency-Key": "card-document-fixture" };
+    assert.equal((await post(cards, { ...request, title: "ambiguous" })).status, 400);
+    const created = await post(cards, request, key);
+    assert.equal(created.status, 201);
+    const cardUrl = cards + "/" + created.data.card.id;
+    let card = created.data.card;
+    assert.equal(card.document, source);
+    assert.equal(card.columnId, "doing");
+    assert.equal(card.blocked, false);
+    assert.equal(card.blockedReason, "");
+    const read = async () => (await fetchJson(cardUrl, { headers })).card;
+    const patch = (value: unknown, version = card.version) => fetchJsonAllowError(cardUrl, {
+      method: "PATCH", headers: { ...headers, "X-Kanban-Version": String(version) }, body: JSON.stringify(value)
+    });
+    const save = async (value: unknown) => {
+      const response = await patch(value);
+      assert.equal(response.status, 200, JSON.stringify(response.data));
+      card = response.data.card;
+    };
+    const failed = await patch({ columnId: "review" });
+    assert.equal(failed.status, 422);
+    assert.equal(failed.data.findings[0].field, "acceptance_checks");
+    assert.deepEqual(await read(), card);
+    assert.equal((await patch({ document: source, columnId: "review" })).status, 400);
+    await save({ blocked: true });
+    assert.equal(card.blockedReason, "Waiting");
+    await save({ blocked: false });
+    assert.equal(card.document, source);
+    const fields = Object.fromEntries(["title", "body", "nextActor", "nextAction", "priority", "blockedReason"].map(key => [key, card[key]]));
+    await save({ ...fields, title: "Edited on iPhone" });
+    assert.equal(card.document, source.replace("# Notes", "# Edited on iPhone"));
+    await save({ blockedReason: "Legacy block" });
+    assert.equal(card.blocked, true);
+    await save({ blockedReason: "" });
+    assert.equal(card.blocked, false);
+    assert.match(card.document, /blocker: "Legacy block"/);
+    const codeExample = card.document + "\n```md\n## Acceptance checks\n- Example\n```\n";
+    await save({ document: codeExample });
+    assert.equal((await patch({ columnId: "review" })).status, 422);
+    const corrected = codeExample + "\n## Acceptance checks\n\n- Each link opens.\n";
+    await save({ document: corrected });
+    assert.equal(card.columnId, "doing");
+    const staleVersion = card.version;
+    await save({ columnId: "review" });
+    assert.equal(card.document, corrected);
+    assert.equal((await patch({ document: codeExample })).status, 422);
+    const stale = await patch({ document: corrected }, staleVersion);
+    assert.equal(stale.status, 409); assert.equal(stale.data.currentVersion, card.version);
+    const groups = await fetchJson(baseUrl + "/api/teams/Release", { headers });
+    assert.deepEqual(groups.projects.map((p: any) => p.id), [project.id]);
+    assert.equal(groups.projects[0].cards[0].id, card.id);
+    assert.deepEqual(await post(cards, request, key), created);
+    const currentVersion = card.version;
+    await post(cardUrl + "/comments", { body: "Saved separately" });
+    const disk = JSON.parse(await fs.readFile(dataPath, "utf8"));
+    assert.equal(disk.projects[0].cards[0].document, corrected);
+    const reopenedBase = await restart();
+    const reopened = (await fetchJson(reopenedBase + path + "/" + card.id, { headers })).card;
+    assert.equal(reopened.document, corrected); assert.equal(reopened.version, currentVersion + 1);
+  });
+});
