@@ -156,6 +156,7 @@ test("empty workspace and Project expose validated, duplicate-locked creation", 
       await cardGate.reached;
       await expect(page.locator("body")).toHaveAttribute("data-state", "saving");
       await expect(inspector.getByRole("button", { name: "Creating…", exact: true })).toBeDisabled();
+      await expect(inspector.locator("details.document-menu")).toHaveAttribute("inert", "");
       expect(await inspector.locator('form[data-form="card"] input, form[data-form="card"] select, form[data-form="card"] textarea, form[data-form="card"] button').evaluateAll((controls) =>
         controls.every((control) => (control as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | HTMLButtonElement).disabled)
       )).toBe(true);
