@@ -95,8 +95,9 @@ export function parseCardDocument(source: string, options: { draft?: boolean } =
         const range = { start: start + node.range[0], end: start + node.range[1] };
         header.fields[field] = range;
         const fieldLine = documentLine(source, range.start);
-        if (node.value !== null && typeof node.value !== "string") invalid(key, fieldLine, `The ${key} value must be text. Quote a numeric or boolean value to use it as text.`);
-        const value = (node.value || "").trim();
+        const scalar: unknown = node.value;
+        if (scalar !== null && typeof scalar !== "string") invalid(key, fieldLine, `The ${key} value must be text. Quote a numeric or boolean value to use it as text.`);
+        const value = typeof scalar === "string" ? scalar.trim() : "";
         if (field === "nextActor") {
           if (value !== "" && value !== "human" && value !== "agent") invalid(key, fieldLine, "Next actor must be human or agent.");
           result.nextActor = value || null;
