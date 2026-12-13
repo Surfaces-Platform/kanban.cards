@@ -58,7 +58,6 @@ final class CreationFlowTests: XCTestCase {
                 app.buttons["creation.saved-drafts"].exists,
                 "Empty Cancel must not produce an empty saved draft.")
             cancel(in: app)
-            app.terminate()
         }
     }
 
@@ -89,7 +88,6 @@ final class CreationFlowTests: XCTestCase {
             app.buttons["creation.primary"].tap()
             XCTAssertTrue(
                 app.staticTexts["Finish this \(kind.noun)"].firstMatch.waitForExistence(timeout: 5))
-            app.terminate()
         }
     }
 
@@ -116,7 +114,6 @@ final class CreationFlowTests: XCTestCase {
             attach(app, named: "Old \(kind.noun) survives discarding a fresh draft")
             closeRecovery(in: app)
             cancel(in: app)
-            app.terminate()
         }
     }
 
@@ -159,7 +156,6 @@ final class CreationFlowTests: XCTestCase {
             XCTAssertTrue(app.buttons["recovery.copy"].exists)
             closeRecovery(in: app)
             cancel(in: app)
-            app.terminate()
         }
     }
 
@@ -197,7 +193,6 @@ final class CreationFlowTests: XCTestCase {
             attach(app, named: "Unread \(kind.noun) record survives fresh creation and relaunch")
             closeRecovery(in: app)
             cancel(in: app)
-            app.terminate()
         }
     }
 
@@ -229,10 +224,13 @@ final class CreationFlowTests: XCTestCase {
             selectDraft(named: title, in: app)
             XCTAssertTrue(app.staticTexts[body].firstMatch.exists)
             tapRecoveryAction("recovery.resume", in: app)
-            assertTitle(kind, in: app, equals: title)
-            assertDescription(kind, in: app, equals: body)
+            if kind == .card {
+                DocumentEditorActions.assertDocument(title: title, body: body, in: app)
+            } else {
+                assertTitle(kind, in: app, equals: title)
+                assertDescription(kind, in: app, equals: body)
+            }
             attach(app, named: "Bound \(kind.noun) backup resumes full text after relaunch")
-            app.terminate()
         }
     }
 
@@ -252,7 +250,6 @@ final class CreationFlowTests: XCTestCase {
             assertTitle(kind, in: app, equals: "Interrupted \(kind.noun)")
             assertDescription(kind, in: app, equals: "Recovered after the app closes.")
             attach(app, named: "Interrupted \(kind.noun) resumes intact by choice")
-            app.terminate()
         }
     }
 
@@ -285,7 +282,6 @@ final class CreationFlowTests: XCTestCase {
                 "Erased text must not leave an empty recovery item.")
             attach(app, named: "Erased New \(kind.noun) returns to a fresh form")
             cancel(in: app)
-            app.terminate()
         }
     }
 
@@ -303,7 +299,6 @@ final class CreationFlowTests: XCTestCase {
                 titleField(kind, in: app).waitForNonExistence(timeout: 45),
                 "The confirmed request should finish and close the editor.")
             XCTAssertTrue(app.staticTexts[title].firstMatch.waitForExistence(timeout: 5))
-            app.terminate()
         }
     }
 
@@ -330,7 +325,6 @@ final class CreationFlowTests: XCTestCase {
             attach(app, named: "Checking \(kind.noun) save shows active progress")
             XCTAssertTrue(titleField(kind, in: app).waitForNonExistence(timeout: 45))
             XCTAssertTrue(app.staticTexts[title].firstMatch.waitForExistence(timeout: 5))
-            app.terminate()
         }
     }
 
@@ -425,7 +419,6 @@ final class CreationFlowTests: XCTestCase {
                 app.staticTexts[rejectedTitle].firstMatch.exists,
                 "Switching after a rejected request must retain the previous draft.")
             closeRecovery(in: app)
-            app.terminate()
         }
     }
 
@@ -451,7 +444,6 @@ final class CreationFlowTests: XCTestCase {
                 assertFieldFitsItsRow(kind.bodyID, in: app)
             }
             attach(app, named: "Editable \(kind.noun) after typing")
-            app.terminate()
         }
     }
 
@@ -532,8 +524,7 @@ final class CreationFlowTests: XCTestCase {
             } else {
                 doc.typeText(content)
             }
-            DocumentEditorActions.assertTitle(title, in: app)
-            DocumentEditorActions.assertBody(body, in: app)
+            DocumentEditorActions.assertDocument(title: title, body: body, in: app)
         } else {
             replace(titleField(kind, in: app), with: title, pacedTyping: pacedTyping)
             let description = bodyField(kind, in: app)

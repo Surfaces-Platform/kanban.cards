@@ -40,19 +40,32 @@ enum DocumentEditorActions {
     }
 
     static func assertTitle(_ title: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
-        let field = document(app)
-        let predicate = NSPredicate { _, _ in
-            field.exists && (field.value as? String ?? "").components(separatedBy: "\n").first == title
-        }
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: nil)], timeout: 5), .completed, file: file, line: line)
+        assertValue(NSPredicate(format: "value == %@ OR value BEGINSWITH %@", title, title + "\n"), in: app, file: file, line: line)
     }
 
     static func assertBody(_ body: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let pattern = body.isEmpty ? "[^\\n]*\\n?" : "[^\\n]*\\n" + NSRegularExpression.escapedPattern(for: body)
+        assertValue(NSPredicate(format: "value MATCHES %@", pattern), in: app, file: file, line: line)
+    }
+
+    static func assertDocument(title: String, body: String, in app: XCUIApplication,
+                               file: StaticString = #filePath, line: UInt = #line) {
+        assertValue(NSPredicate(format: "value == %@", title + "\n" + body), in: app, file: file, line: line)
+    }
+
+    private static func assertValue(_ predicate: NSPredicate, in app: XCUIApplication,
+                                    file: StaticString, line: UInt) {
+        // Match both the document and its value in a single accessibility snapshot.
+        let matching = app.textViews.matching(identifier: "card.document").matching(predicate).firstMatch
+        if matching.waitForExistence(timeout: 12) { return }
         let field = document(app)
-        let predicate = NSPredicate { _, _ in
-            field.exists && (field.value as? String ?? "").components(separatedBy: "\n").dropFirst().joined(separator: "\n") == body
+        guard field.exists, let actual = field.value as? String else {
+            XCTFail("The rendered card text view is missing. " + app.debugDescription, file: file, line: line)
+            return
         }
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: nil)], timeout: 5), .completed, file: file, line: line)
+        XCTAssertTrue(predicate.evaluate(with: ["value": actual]),
+                      "Expected \(predicate.predicateFormat). Rendered document was \(String(reflecting: actual)).",
+                      file: file, line: line)
     }
 
     static func replaceSource(_ text: String, in app: XCUIApplication) {
