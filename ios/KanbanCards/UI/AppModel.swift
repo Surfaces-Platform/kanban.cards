@@ -55,7 +55,9 @@ final class AppModel {
             workspaces = [Workspace(id: "demo-workspace", slug: "demo", name: "Demo Workspace", url: URL(string: "https://demo.invalid")!)]
             guard !ProcessInfo.processInfo.arguments.contains("--demo-empty-projects") else { return }
             let timestamp = ServerTimestamp.string()
-            let card = Card(id: "demo-card", title: "Review the iPhone app", body: "Check the native Card workflow.", nextActor: .human, nextAction: "Review the changes", priority: .high, blockedReason: "", columnId: "next", position: 0, version: 1, createdAt: timestamp, updatedAt: timestamp, comments: [])
+            var card = Card(id: "demo-card", title: "Review the iPhone app", body: "Check the native Card workflow.", nextActor: .human, nextAction: "Review the changes", priority: .high, blockedReason: "", columnId: "next", position: 0, version: 1, createdAt: timestamp, updatedAt: timestamp, comments: [])
+            card.team = "Release"
+            card.document = NativeCardDocumentCodec.updating(CardDraft(card: card).canonicalSource, changes: ["team": card.team])
             let activity = [
                 Activity(id: "demo-claude-activity", action: "card.updated", actor: ActivityActor(channel: "api", label: "Claude Research (demo)", agentConnectionId: "demo-claude"), summary: "Updated Review the iPhone app.", projectId: "demo-project", cardId: card.id, createdAt: ServerTimestamp.string(from: .now.addingTimeInterval(-60))),
                 Activity(id: "demo-codex-activity", action: "card.updated", actor: ActivityActor(channel: "api", label: "Codex Writer (demo)", agentConnectionId: "demo-codex"), summary: "Reviewed the iPhone app handoff.", projectId: "demo-project", cardId: card.id, createdAt: timestamp)
@@ -68,11 +70,13 @@ final class AppModel {
                 var archivedCard = card
                 archivedCard.id = "demo-archived-card"
                 archivedCard.title = "Archived sample Card"
+                archivedCard.document = NativeCardDocumentCodec.updating(CardDraft(card: card).canonicalSource, changes: ["title": archivedCard.title])
                 archivedCard.archivedAt = timestamp
                 archivedCard.comments = [Comment(id: "demo-archived-comment", body: "Archived sample Comment", author: "Demo owner", createdAt: timestamp)]
                 var readOnlyCard = card
                 readOnlyCard.id = "demo-readonly-card"
                 readOnlyCard.title = "Read-only sample Card"
+                readOnlyCard.document = NativeCardDocumentCodec.updating(CardDraft(card: card).canonicalSource, changes: ["title": readOnlyCard.title])
                 readOnlyCard.comments = [Comment(id: "demo-readonly-comment", body: "Read-only sample Comment", author: "Demo owner", createdAt: timestamp)]
                 var archivedProject = project
                 archivedProject.id = "demo-archived-project"
@@ -134,12 +138,19 @@ final class AppModel {
             }
             if ProcessInfo.processInfo.arguments.contains("--demo-creation-recovery-metadata") {
                 var cardDraft = CardDraft(columnId: "doing")
-                cardDraft.title = "Card with saved details"
-                cardDraft.body = "Review every saved detail before copying."
-                cardDraft.nextActor = .agent
-                cardDraft.priority = .high
-                cardDraft.nextAction = "Review the saved plan"
-                cardDraft.blockedReason = "Waiting for approval"
+                cardDraft.setDocument("""
+                    ---
+                    team: Studio
+                    review_reference: "Q4-27" # retained by the author
+                    next_actor: agent
+                    priority: High
+                    next_action: Review the saved plan
+                    blocker: Waiting for approval
+                    ---
+                    # Card with saved details
+
+                    Review every saved detail before copying.
+                    """)
                 try? drafts.save(PendingCardDraft(draft: cardDraft, key: "demo-details-request"),
                     ownerID: "demo-owner", resourceKey: "card:\(project.id):new")
             }
@@ -492,7 +503,26 @@ final class AppModel {
             if let id = draft.id, let current = project.cards.first(where: { $0.id == id }), current.version != draft.version { throw AppFailure.conflict }
             let timestamp = ServerTimestamp.string()
             let previous = project.cards.first { $0.id == draft.id }
-            card = Card(id: draft.id ?? UUID().uuidString, externalKey: previous?.externalKey ?? draft.externalKey, title: draft.title, body: draft.body, nextActor: draft.nextActor, nextAction: draft.nextAction, priority: draft.priority, blockedReason: draft.blockedReason, columnId: previous?.columnId ?? draft.columnId, position: previous?.position ?? draft.position, version: (previous?.version ?? 0) + 1, archivedAt: previous?.archivedAt, createdAt: previous?.createdAt ?? timestamp, updatedAt: timestamp, comments: previous?.comments ?? [])
+            var saved = Card(id: draft.id ?? UUID().uuidString, externalKey: previous?.externalKey ?? draft.externalKey, title: draft.title, body: draft.body, nextActor: draft.nextActor, nextAction: draft.nextAction, priority: draft.priority, blockedReason: draft.blockedReason, columnId: previous?.columnId ?? draft.columnId, position: previous?.position ?? draft.position, version: (previous?.version ?? 0) + 1, archivedAt: previous?.archivedAt, createdAt: previous?.createdAt ?? timestamp, updatedAt: timestamp, comments: previous?.comments ?? [])
+            if draft.document != nil || previous?.document != nil {
+                let source = draft.canonicalSource
+                let contract = previous?.contractId ?? project.defaultContractId ?? "basic@1"
+                try checkDocument(source, contract: contract, column: saved.columnId, project: project)
+                guard let values = NativeCardDocumentCodec.values(source) else {
+                    throw APIError(message: "Check the Markdown document.", statusCode: 422)
+                }
+                saved.title = values.title
+                saved.body = values.body
+                saved.nextActor = values.nextActor.flatMap(CardNextActor.init(rawValue:))
+                saved.nextAction = values.nextAction
+                saved.priority = values.priority.flatMap(CardPriority.init(rawValue:))
+                saved.team = values.team
+                saved.blocked = previous?.isBlocked ?? false
+                saved.blockedReason = saved.isBlocked ? (values.blocker.isEmpty ? "Blocked" : values.blocker) : ""
+                saved.document = source
+                saved.contractId = contract
+            }
+            card = saved
             project.cards.removeAll { $0.id == card.id }
             project.cards.append(card)
             project.revision += 1
@@ -561,6 +591,9 @@ final class AppModel {
         if isDemo {
             guard var project = loadedProjects[projectID], let index = project.cards.firstIndex(where: { $0.id == card.id }),
                   project.cards[index].version == card.version, project.columns.contains(where: { $0.id == columnID }) else { throw AppFailure.conflict }
+            if let source = card.document {
+                try checkDocument(source, contract: card.contractId ?? "basic@1", column: columnID, project: project)
+            }
             project.cards[index].columnId = columnID
             project.cards[index].position = (project.cards.filter { $0.columnId == columnID && $0.id != card.id }.map(\.position).max() ?? -1) + 1
             project.cards[index].version += 1
@@ -574,6 +607,39 @@ final class AppModel {
         cacheConfirmedCard(moved, projectID: projectID, workspaceID: workspace.id)
         await refreshAfterConfirmedMutation(projectID: projectID, in: workspace, confirmation: "Card moved.")
         return moved
+    }
+
+    private func checkDocument(_ source: String, contract: String, column: String, project: Project) throws {
+        let findings = NativeCardDocumentCodec.findings(document: source, contractId: contract, isReview: column == project.reviewColumnId)
+        if let first = findings.first {
+            throw APIError(message: first.message, statusCode: 422, findings: findings)
+        }
+    }
+
+    func setBlocked(_ blocked: Bool, card: Card, projectID: String, in workspace: Workspace) async throws -> Card {
+        try requireWritableProject(projectID, in: workspace)
+        if isDemo {
+            guard var project = loadedProjects[projectID], let index = project.cards.firstIndex(where: { $0.id == card.id }),
+                  project.cards[index].version == card.version, card.archivedAt == nil else { throw AppFailure.conflict }
+            var saved = project.cards[index]
+            let source = CardDraft(card: saved).canonicalSource
+            let explanation = NativeCardDocumentCodec.values(source)?.blocker ?? ""
+            saved.document = source
+            saved.blocked = blocked
+            saved.blockedReason = blocked ? (explanation.isEmpty ? "Blocked" : explanation) : ""
+            saved.version += 1
+            saved.updatedAt = ServerTimestamp.string()
+            project.cards[index] = saved
+            project.revision += 1
+            record(blocked ? "Blocked \(card.title)." : "Unblocked \(card.title).", cardID: card.id, project: &project)
+            loadedProjects[projectID] = project
+            updateSummary(project, workspaceID: workspace.id)
+            return saved
+        }
+        let saved = try await api.setBlocked(blocked, card: card, projectID: projectID, in: workspace)
+        cacheConfirmedCard(saved, projectID: projectID, workspaceID: workspace.id)
+        await refreshAfterConfirmedMutation(projectID: projectID, in: workspace, confirmation: blocked ? "Card blocked." : "Card unblocked.")
+        return saved
     }
 
     func archive(_ card: Card, projectID: String, in workspace: Workspace, archived: Bool) async throws {

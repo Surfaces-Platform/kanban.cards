@@ -10,23 +10,18 @@ final class NativeWorkflowTests: XCTestCase {
     func testSI001SI005DirectEditingExplicitSaveAndSeparateMove() throws {
         let app = launch()
         openCard(app)
-        let title = app.textFields["card-title"]
+        let title = DocumentEditorActions.document(app)
         XCTAssertTrue(title.waitForExistence(timeout: 5), "Opening a Card must expose its editable fields directly.")
-        replace(title, with: "Verify the native workflow")
-        XCTAssertEqual(title.value as? String, "Verify the native workflow")
-        // AX exposes the Menu as a labeled Form row plus an unlabeled native
-        // Button. The decorative label is not independently hittable on iOS 27.
-        dismissKeyboard(in: app)
-        let moveRow = app.buttons["Move"].firstMatch
+        DocumentEditorActions.replaceSource("# Verify the native workflow\n\nCheck the native Card workflow.", in: app)
+        DocumentEditorActions.assertTitle("Verify the native workflow", in: app)
+        let moveRow = app.buttons["card.move"].firstMatch
         reveal(moveRow, in: app)
-        let move = moveRow.buttons.firstMatch
-        XCTAssertTrue(move.waitForExistence(timeout: 5), app.debugDescription)
-        move.tap()
+        moveRow.tap()
         let done = app.buttons["Move to Done"]
         XCTAssertTrue(done.waitForExistence(timeout: 5), app.debugDescription)
         done.tap()
-        XCTAssertTrue(app.staticTexts["Saved Column, Done"].firstMatch.waitForExistence(timeout: 5))
-        XCTAssertEqual(title.value as? String, "Verify the native workflow", "Separate Move must retain dirty title.")
+        XCTAssertEqual(moveRow.label, "Move from Done")
+        DocumentEditorActions.assertTitle("Verify the native workflow", in: app)
         app.buttons["card.save"].tap()
         let state = app.staticTexts["card.editing-state"]
         reveal(state, in: app, towardTop: true)
@@ -35,38 +30,31 @@ final class NativeWorkflowTests: XCTestCase {
         app.buttons["Close"].tap()
         XCTAssertTrue(app.staticTexts["Verify the native workflow"].firstMatch.waitForExistence(timeout: 5))
         app.staticTexts["Verify the native workflow"].firstMatch.tap()
-        XCTAssertEqual(app.textFields["card-title"].value as? String, "Verify the native workflow")
-        let savedDestination = app.staticTexts["Saved Column, Done"].firstMatch
+        DocumentEditorActions.assertTitle("Verify the native workflow", in: app)
+        let savedDestination = app.buttons["card.move"].firstMatch
         reveal(savedDestination, in: app)
-        XCTAssertTrue(savedDestination.exists)
+        XCTAssertEqual(savedDestination.label, "Move from Done")
     }
 
     func testSI003CloseAndRelaunchRetainUnsubmittedDraftAndRevertDoesNotSave() throws {
         let app = launch()
         openCard(app)
-        let title = app.textFields["card-title"]
-        replace(title, with: "Keep this unsaved draft")
+        DocumentEditorActions.replaceSource("# Keep this unsaved draft\n\nCheck the native Card workflow.", in: app)
         app.buttons["Close"].tap()
         XCTAssertTrue(app.staticTexts["Review the iPhone app"].firstMatch.waitForExistence(timeout: 5), "Closing must not commit proposed title.")
         app.terminate()
         app.launchArguments = ["--demo"]
         app.launch()
         openCard(app)
-        XCTAssertEqual(app.textFields["card-title"].value as? String, "Keep this unsaved draft")
+        DocumentEditorActions.assertTitle("Keep this unsaved draft", in: app)
         attach(app, named: "SI-003 recovered local draft after relaunch")
-        // secondaryAction is in the standard navigation-bar More menu.
-        let more = app.navigationBars.buttons["OverflowBarButtonItem"]
-        XCTAssertTrue(more.waitForExistence(timeout: 5), app.debugDescription)
-        more.tap()
-        let revert = app.buttons["Revert"]
-        XCTAssertTrue(revert.waitForExistence(timeout: 5), app.debugDescription)
-        revert.tap()
+        DocumentEditorActions.action("Revert", in: app)
         app.buttons["Revert local edits"].tap()
         // Revert reads current saved state asynchronously before replacing local
         // values. Await the visible result instead of racing that read.
         let reverted = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            let title = app.textFields["card-title"]
-            return title.exists && title.value as? String == "Review the iPhone app"
+            let title = DocumentEditorActions.document(app)
+            return title.exists && (title.value as? String)?.components(separatedBy: "\n").first == "Review the iPhone app"
                 && app.staticTexts["card.editing-state"].label == "Saved"
         }, object: nil)
         let completed = XCTWaiter.wait(for: [reverted], timeout: 5)
@@ -79,11 +67,12 @@ final class NativeWorkflowTests: XCTestCase {
     func testSI004LocalFailureExposesStandardCopyExportAndPreventsSilentClose() throws {
         let app = launch(extra: ["--demo-draft-write-failure"])
         openCard(app)
-        let title = app.textFields["card-title"]
+        let title = DocumentEditorActions.document(app)
         XCTAssertTrue(title.waitForExistence(timeout: 5))
-        replace(title, with: "Only in this running app")
+        DocumentEditorActions.replaceSource("# Only in this running app", in: app)
         XCTAssertFalse(app.buttons["Close"].isEnabled)
-        dismissKeyboard(in: app)
+        title.tap()
+        DocumentEditorActions.dismissKeyboard(app.buttons["card.dismiss-keyboard"].firstMatch, in: app)
         // Recovery controls precede the fields. The old generic reveal helper
         // scrolled past them toward the end of the Form when they were hidden.
         reveal(app.buttons["Copy draft"], in: app, towardTop: true)
@@ -97,6 +86,11 @@ final class NativeWorkflowTests: XCTestCase {
     func testCommentAndArchiveRestorePreserveExistingWorkflow() throws {
         let app = launch()
         openCard(app)
+        DocumentEditorActions.action("Block", in: app)
+        let blocked = app.descendants(matching: .any).matching(identifier: "card.blocked").firstMatch
+        XCTAssertTrue(blocked.waitForExistence(timeout: 5))
+        DocumentEditorActions.action("Unblock", in: app)
+        XCTAssertTrue(blocked.waitForNonExistence(timeout: 5))
         reveal(app.buttons["Comments (0)"], in: app)
         app.buttons["Comments (0)"].tap()
         app.buttons["Add Comment"].tap()
@@ -108,12 +102,11 @@ final class NativeWorkflowTests: XCTestCase {
         app.buttons["Close"].tap()
         XCTAssertTrue(app.staticTexts["Verified using standard Apple controls."].waitForExistence(timeout: 5))
         app.navigationBars.buttons.element(boundBy: 0).tap()
-        reveal(app.buttons["Archive Card"], in: app)
-        app.buttons["Archive Card"].tap()
-        XCTAssertTrue(app.buttons["Restore Card"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["card.save"].isEnabled)
-        app.buttons["Restore Card"].tap()
-        XCTAssertTrue(app.buttons["Archive Card"].waitForExistence(timeout: 5))
+        DocumentEditorActions.action("Archive Card", in: app)
+        XCTAssertTrue(app.staticTexts["Archived. Restore before editing; local text is retained."].waitForExistence(timeout: 5))
+        DocumentEditorActions.action("Restore Card", in: app)
+        XCTAssertTrue(DocumentEditorActions.document(app).waitForExistence(timeout: 5))
+        XCTAssertTrue(DocumentEditorActions.document(app).isEnabled)
         attach(app, named: "Existing archive and Restore through direct editor")
     }
 
@@ -126,11 +119,19 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Native sample"].waitForExistence(timeout: 5))
         app.staticTexts["Native sample"].tap()
         app.buttons["New Card"].tap()
-        let title = app.textFields["card-title"]
+        let title = DocumentEditorActions.document(app)
         XCTAssertTrue(title.waitForExistence(timeout: 5))
-        title.tap(); title.typeText("New work")
+        title.coordinate(withNormalizedOffset: CGVector(dx: 0.10, dy: 0.035)).tap()
+        DocumentEditorActions.dismissKeyboardIntroduction(in: app)
+        let body = "Write the next paragraph."
+        title.typeText("New work\n" + body)
+        DocumentEditorActions.assertBody(body, in: app)
         app.buttons["Create"].tap()
-        XCTAssertTrue(app.staticTexts["New work"].waitForExistence(timeout: 5))
+        let saved = app.staticTexts["New work"].firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: 5))
+        saved.tap()
+        DocumentEditorActions.assertTitle("New work", in: app)
+        DocumentEditorActions.assertBody(body, in: app)
     }
 
     func testUnreadCreationDraftsDoNotBlockNewFormsAfterRelaunch() throws {
@@ -140,7 +141,7 @@ final class NativeWorkflowTests: XCTestCase {
         app.buttons["creation.cancel"].tap()
         app.staticTexts["iPhone app"].firstMatch.tap()
         app.buttons["New Card"].tap()
-        assertUnreadCreationDraft(in: app, field: "card-title")
+        assertUnreadCreationDraft(in: app, field: "card.document")
         app.buttons["creation.cancel"].tap()
         app.terminate()
         // Do not reseed or reset: both original unread records must still exist.
@@ -153,14 +154,15 @@ final class NativeWorkflowTests: XCTestCase {
         app.buttons["creation.cancel"].tap()
         app.staticTexts["iPhone app"].firstMatch.tap()
         app.buttons["New Card"].tap()
-        assertUnreadCreationDraft(in: app, field: "card-title")
+        assertUnreadCreationDraft(in: app, field: "card.document")
         attach(app, named: "Unread Card creation draft retained after Cancel and relaunch")
         app.buttons["creation.cancel"].tap()
     }
 
     private func assertUnreadCreationDraft(in app: XCUIApplication, field: String) {
-        XCTAssertTrue(app.textFields[field].waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertTrue(app.textFields[field].isEnabled, "An unread old draft must not disable a fresh form.")
+        let editor = field == "card.document" ? DocumentEditorActions.document(app) : app.textFields[field]
+        XCTAssertTrue(editor.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(editor.isEnabled, "An unread old draft must not disable a fresh form.")
         XCTAssertTrue(app.buttons["creation.saved-drafts"].exists, "The old draft must remain recoverable separately.")
         XCTAssertFalse(app.buttons["Retry reading retained draft"].exists)
         XCTAssertFalse(app.buttons["This is the original Workspace"].exists)
@@ -175,17 +177,6 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["iPhone app"].firstMatch.waitForExistence(timeout: 15))
         app.staticTexts["iPhone app"].firstMatch.tap()
         app.staticTexts["Review the iPhone app"].firstMatch.tap()
-    }
-    private func dismissKeyboard(in app: XCUIApplication) {
-        guard app.keyboards.firstMatch.exists else { return }
-        let returnKey = app.keyboards.descendants(matching: .any).matching(identifier: "Return").firstMatch
-        XCTAssertTrue(returnKey.exists, app.debugDescription)
-        returnKey.tap()
-        if !app.keyboards.firstMatch.waitForNonExistence(timeout: 3) {
-            // The editor uses the standard interactive scroll-dismiss behavior.
-            app.swipeDown()
-        }
-        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), app.debugDescription)
     }
     private func reveal(_ element: XCUIElement, in app: XCUIApplication, towardTop: Bool = false) {
         for _ in 0..<10 {

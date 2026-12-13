@@ -1,5 +1,5 @@
 import { diffChars } from "diff";
-import { Schema, Slice, type Node as RichNode } from "prosemirror-model";
+import { Fragment, Schema, Slice, type Node as RichNode } from "prosemirror-model";
 import { EditorState, TextSelection } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
 import { MarkdownParser, MarkdownSerializer, defaultMarkdownParser, defaultMarkdownSerializer, schema as commonmark } from "prosemirror-markdown";
@@ -60,12 +60,36 @@ export class MarkdownBody {
   private readonly end: string;
   private readonly newline: string;
   private readonly environment = {};
-  constructor(readonly source: string) {
+  constructor(readonly source: string, options: { editableWhitespace?: boolean } = {}) {
     const doc = parser.parse(source, this.environment);
     this.newline = /\r\n|\n|\r/.exec(source)?.[0] ?? "\n";
     const lines = [0];
     for (const m of source.matchAll(/\r\n|\n|\r/g)) lines.push(m.index! + m[0].length);
-    const spans = documentBlockTokens(source).filter(t => t.level === 0 && t.nesting >= 0 && t.map);
+    const tokens = documentBlockTokens(source);
+    const spans = tokens.filter(t => t.level === 0 && t.nesting >= 0 && t.map);
+    // In a reopened native draft the insertion point can follow a literal space
+    // that CommonMark trims at the end of a paragraph. Keep its original bytes
+    // in the editing tree without changing line breaks, code or source syntax.
+    const whitespace: string[] = [];
+    if (options.editableWhitespace && /[ \t](?:\r?\n|$)/.test(source)) {
+      for (const token of tokens) {
+        if (token.type !== "paragraph_open" || !token.map) continue;
+        const line = token.map[1] - 1;
+        const raw = source.slice(lines[line], lines[line+1] ?? source.length).replace(/[\r\n]+$/, "");
+        whitespace.push(raw.match(/[ \t]+$/)?.[0] ?? "");
+      }
+    }
+    let paragraph = 0;
+    function restoreSpaces(node: RichNode): RichNode {
+      if (node.type.name === "paragraph") {
+        const tail = whitespace[paragraph++];
+        return tail ? node.copy(node.content.append(Fragment.from(schema.text(tail)))) : node;
+      }
+      if (node.isLeaf) return node;
+      const children: RichNode[] = [];
+      node.forEach(child => children.push(restoreSpaces(child)));
+      return node.copy(Fragment.from(children));
+    }
     const children: RichNode[] = [];
     let priorEnd = 0;
     doc.forEach((node, _offset, index) => {
@@ -74,7 +98,8 @@ export class MarkdownBody {
       let end = map ? lines[map[1]] ?? source.length : source.length;
       // Keep trailing line separators in the gap, including for fenced code.
       while (end > start && /[\r\n]/.test(source[end - 1])) end--;
-      const tagged = node.type.create({ ...node.attrs, sourceIndex: index }, node.content, node.marks);
+      const editable = whitespace.length ? restoreSpaces(node) : node;
+      const tagged = node.type.create({ ...node.attrs, sourceIndex: index }, editable.content, node.marks);
       this.blocks.push({ node: tagged, before: source.slice(priorEnd, start), raw: source.slice(start, end), synthetic: !map });
       children.push(tagged);
       priorEnd = end;

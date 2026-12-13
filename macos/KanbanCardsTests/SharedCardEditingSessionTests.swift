@@ -262,6 +262,77 @@ final class SharedCardEditingSessionTests: XCTestCase {
         XCTAssertEqual(restored.pending.draft, retainedDraft)
     }
 
+    func testExactSourceAndIndependentStateAcrossOpenWindowsAndRelaunch() async throws {
+        let model = makeModel()
+        let (workspace, project, card) = try fixture(model)
+        let session = model.cardEditingSession(workspace: workspace, projectID: project.id, card: card)
+        let source = "---\r\nteam: Studio\r\nblocker: Waiting for proof\r\ncustom: [one, two] # retain\r\n---\r\n# Native card\r\n\r\nBody  \r\n"
+        session.editDocument(source)
+        let recovered = makeModel()
+        let (newWorkspace, newProject, original) = try fixture(recovered)
+        let reopened = recovered.cardEditingSession(workspace: newWorkspace, projectID: newProject.id, card: original)
+        XCTAssertEqual(Array(reopened.pending.draft.canonicalSource.utf8), Array(source.utf8))
+        XCTAssertEqual(reopened.currentCard?.title, card.title)
+        await session.save()
+        let saved = try XCTUnwrap(session.currentCard)
+        XCTAssertEqual(saved.document, source)
+        XCTAssertEqual(saved.team, "Studio")
+        XCTAssertFalse(saved.isBlocked)
+        XCTAssertEqual(saved.blockedReason, "")
+        let unfinished = source + "\r\nAdditional draft"
+        session.editDocument(unfinished)
+        try await model.setBlocked(true, card: saved, projectID: project.id, in: workspace)
+        let blocked = try XCTUnwrap(session.currentCard)
+        XCTAssertTrue(blocked.isBlocked)
+        XCTAssertEqual(blocked.blockedReason, "Waiting for proof")
+        XCTAssertEqual(blocked.version, saved.version + 1)
+        XCTAssertEqual(blocked.document, source)
+        XCTAssertEqual(session.pending.draft.canonicalSource, unfinished)
+        let moved = try await session.move(to: "done")
+        XCTAssertEqual(moved.columnId, "done")
+        XCTAssertEqual(moved.document, source)
+        XCTAssertTrue(moved.isBlocked)
+        try await model.setBlocked(false, card: moved, projectID: project.id, in: workspace)
+        let unblocked = try XCTUnwrap(session.currentCard)
+        XCTAssertEqual(unblocked.document, source)
+        XCTAssertFalse(unblocked.isBlocked)
+        XCTAssertEqual(unblocked.blockedReason, "")
+        await session.save()
+        XCTAssertEqual(session.currentCard?.document, unfinished)
+        XCTAssertEqual(session.currentCard?.columnId, "done")
+        XCTAssertEqual(session.currentCard?.isBlocked, false)
+    }
+
+    func testReviewContractKeepsCardInPlaceUntilRepairSaveAndExplicitMove() async throws {
+        let model = makeModel()
+        let (workspace, project, _) = try fixture(model)
+        let card = try XCTUnwrap(project.cards.first { $0.contractId == "handoff@1" })
+        let session = model.cardEditingSession(workspace: workspace, projectID: project.id, card: card)
+        do {
+            _ = try await session.move(to: "done")
+            XCTFail("The handoff contract must reject a missing next action and acceptance checks.")
+        } catch let failure as APIError {
+            XCTAssertEqual(failure.statusCode, 422)
+            XCTAssertEqual(Set(failure.findings.map(\.field)), ["next_action", "acceptance_checks"])
+        }
+        XCTAssertNil(session.pendingMove)
+        XCTAssertEqual(session.currentCard?.version, card.version)
+        let finding = try XCTUnwrap(session.findings.first)
+        session.revealFinding(finding)
+        XCTAssertTrue(session.sourceMode)
+        XCTAssertEqual(session.focusLine, finding.line)
+        let source = "---\nnext_action: Confirm license\n---\n# Confirm illustrations\n\n## Acceptance checks\n\n- Confirm license"
+        session.editDocument(source)
+        await session.save()
+        XCTAssertEqual(session.currentCard?.document, source)
+        XCTAssertEqual(session.currentCard?.columnId, card.columnId)
+        XCTAssertTrue(session.findings.isEmpty)
+        let moved = try await session.move(to: "done")
+        XCTAssertEqual(moved.columnId, "done")
+        XCTAssertEqual(moved.document, source)
+        XCTAssertEqual(moved.version, card.version + 2)
+    }
+
     private func makeModel() -> AppModel {
         AppModel(drafts: DraftStore(directory: directory), defaults: defaults, demo: true)
     }

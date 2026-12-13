@@ -114,6 +114,12 @@ struct ProjectsView: View {
                 Button("Create Project") { creating = true }
             }
             Section {
+                NavigationLink {
+                    TeamBoardsView(workspace: workspace, team: nil) { projectID, cardID in
+                        TeamCardDestination(workspace: workspace, projectID: projectID, cardID: cardID)
+                    }
+                } label: { Label("Team boards", systemImage: "rectangle.3.group") }
+                .accessibilityIdentifier("workspace.teams")
                 NavigationLink { WorkspaceActivityView(workspace: workspace) } label: {
                     Label("Workspace Activity", systemImage: "clock")
                 }
@@ -226,7 +232,7 @@ struct CardFilter: Equatable {
     func includes(_ card: Card) -> Bool {
         (actor == "all" || (card.nextActor?.rawValue ?? "unassigned") == actor)
         && (priority == "all" || (card.priority?.rawValue ?? "unset") == priority)
-        && (blocked == "all" || (card.blockedReason.isEmpty ? "false" : "true") == blocked)
+        && (blocked == "all" || (card.isBlocked ? "true" : "false") == blocked)
     }
 }
 
@@ -288,7 +294,7 @@ struct ProjectView: View {
                     }
                 }
                 .refreshable { await refresh() }
-                .sheet(isPresented: $creating) { CardEditor(workspace: workspace, projectID: projectID, card: nil) }
+                .sheet(isPresented: $creating) { NewCardEditor(workspace: workspace, projectID: projectID) }
                 .sheet(isPresented: $recoveringCreation) { NewCardEditor(workspace: workspace, projectID: projectID, recoveryOnly: true) }
                 .sheet(isPresented: $editing) { ProjectEditor(workspace: workspace, project: project) }
                 .sheet(isPresented: $filtering) { FilterView(filter: $filter) }
@@ -319,7 +325,7 @@ struct ProjectView: View {
 }
 
 private func cardContext(_ card: Card) -> String {
-    [card.nextActor?.label, card.priority?.rawValue, card.blockedReason.isEmpty ? nil : "Blocked"].compactMap { $0 }.joined(separator: ", ")
+    [card.nextActor?.label, card.priority?.rawValue, card.isBlocked ? "Blocked" : nil].compactMap { $0 }.joined(separator: ", ")
 }
 
 struct FilterView: View {
@@ -387,21 +393,6 @@ struct CardView: View {
         .onChange(of: model.ownerID) { _, owner in
             if owner != editingSession?.ownerID { editingSession = nil }
         }
-    }
-}
-
-struct CardFields: View {
-    let card: Card
-    let columns: [Column]
-    var body: some View {
-        Section("Details") {
-            LabeledContent("Column", value: columns.first { $0.id == card.columnId }?.name ?? card.columnId)
-            LabeledContent("Next actor", value: card.nextActor?.label ?? "Unassigned")
-            LabeledContent("Priority", value: card.priority?.rawValue ?? "Unset")
-            LabeledContent("Next action", value: card.nextAction.isEmpty ? "None" : card.nextAction)
-            LabeledContent("Blocker", value: card.blockedReason.isEmpty ? "None" : card.blockedReason)
-        }
-        Section("Description") { Text(verbatim: card.body.isEmpty ? "No description" : card.body).textSelection(.enabled) }
     }
 }
 

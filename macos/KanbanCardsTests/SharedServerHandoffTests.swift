@@ -25,22 +25,49 @@ final class SharedServerHandoffTests: XCTestCase {
         let project = try await api.project(id: config.projectId, in: workspace)
         let card = try XCTUnwrap(project.cards.first { $0.id == config.cardId })
         XCTAssertEqual(card.title, config.expectedTitle)
-        var draft = CardDraft(card: card)
-        if !config.writeTitle.isEmpty {
-            draft.title = config.writeTitle
-            let saved = try await api.updateCard(draft, projectID: project.id, in: workspace)
-            XCTAssertEqual(saved.title, config.writeTitle)
-            XCTAssertGreaterThan(saved.version, card.version)
-            XCTAssertEqual(saved.body, card.body)
-            XCTAssertEqual(saved.columnId, card.columnId)
+        var draft = CardDraft(canonicalCard: card)
+        let expectedSource: String
+        if config.checkDocumentHandoff == true {
+            let source = draft.canonicalSource
+#if os(iOS)
+            let rendering = NativeCardDocumentCodec.rendering(source)
+            let range = (rendering.runs.map(\.text).joined() as NSString).range(of: "Initial paragraph.")
+            XCTAssertNotEqual(range.location, NSNotFound)
+            guard range.location != NSNotFound else { return }
+            let change = try XCTUnwrap(NativeCardDocumentCodec.edit(source, range: range, replacement: "Edited on iPhone."))
+            expectedSource = source.replacingOccurrences(of: "Initial paragraph.", with: "Edited on iPhone.")
+            XCTAssertEqual(Array(change.document.utf8), Array(expectedSource.utf8))
+#else
+            XCTAssertTrue(source.contains("Edited on iPhone."))
+            XCTAssertTrue(source.contains("team: Research"))
+            expectedSource = source.replacingOccurrences(of: "team: Research", with: "team: Release")
+#endif
+        } else if !config.writeTitle.isEmpty {
+            expectedSource = try XCTUnwrap(NativeCardDocumentCodec.updating(draft.canonicalSource,
+                                                                           changes: ["title": config.writeTitle]))
+        } else {
+            expectedSource = draft.canonicalSource
         }
-        let latestProject = try await api.project(id: config.projectId, in: workspace)
+        if expectedSource != draft.canonicalSource {
+            draft.setDocument(expectedSource)
+            let saved = try await api.updateCard(draft, projectID: project.id, in: workspace)
+            XCTAssertGreaterThan(saved.version, card.version)
+        }
+        let latestProject = try await api.project(id: project.id, in: workspace)
         let latest = try XCTUnwrap(latestProject.cards.first { $0.id == config.cardId })
-        XCTAssertEqual(latest.title, config.writeTitle.isEmpty ? config.expectedTitle : config.writeTitle)
-        XCTAssertEqual(latest.body, card.body)
+        XCTAssertEqual(Array(try XCTUnwrap(latest.document).utf8), Array(expectedSource.utf8))
         XCTAssertEqual(latest.nextAction, card.nextAction)
         XCTAssertEqual(latest.priority, card.priority)
         XCTAssertEqual(latest.columnId, card.columnId)
+        XCTAssertEqual(latest.isBlocked, card.isBlocked)
+        if config.checkDocumentHandoff == true {
+            let team = try XCTUnwrap(latest.team)
+            let names = try await api.teamNames(in: workspace)
+            XCTAssertTrue(names.contains(team))
+            let board = try await api.teamBoard(team, in: workspace)
+            let group = try XCTUnwrap(board.projects.first { $0.id == project.id })
+            XCTAssertEqual(group.cards.first { $0.id == card.id }?.columnId, card.columnId)
+        }
     }
 }
 
@@ -56,6 +83,7 @@ private struct SharedHandoffConfiguration: Decodable {
     let cardId: String
     let expectedTitle: String
     let writeTitle: String
+    let checkDocumentHandoff: Bool?
 }
 
 @MainActor

@@ -23,15 +23,19 @@ async function files(directory) {
     : [path.join(directory, entry.name)]))).flat();
 }
 
-const swiftFiles = (await files(root)).filter(file => file.endsWith(".swift"));
+const shared = path.resolve("shared-native");
+const textEditor = path.join(shared, "NativeCardDocumentEditor.swift");
+const swiftFiles = [...await files(root), ...await files(shared)].filter(file => file.endsWith(".swift"));
 const failures = [];
 for (const file of swiftFiles) {
   const lines = (await fs.readFile(file, "utf8")).split("\n");
   lines.forEach((line, index) => {
+    // The shared editor imports UIKit only in its iPhone compilation branch.
+    if (file === textEditor && line.trim() === "import UIKit") return;
     if (forbidden.some(pattern => pattern.test(line))) failures.push(`${path.relative(process.cwd(), file)}:${index + 1}: prohibited custom or web UI path`);
-    const nativeBridges = [path.join(root, "WindowGeometry.swift"), path.join(root, "UI/NativePopUpPicker.swift")];
+    const nativeBridges = [textEditor, path.join(root, "WindowGeometry.swift"), path.join(root, "UI/NativePopUpPicker.swift")];
     if (/\bNSViewRepresentable\b/.test(line) && !nativeBridges.includes(file)) {
-      failures.push(`${path.relative(process.cwd(), file)}:${index + 1}: only native window and popup control integration bridges are allowed`);
+      failures.push(`${path.relative(process.cwd(), file)}:${index + 1}: only the native document text view, window and popup control integration bridges are allowed`);
     }
   });
 }

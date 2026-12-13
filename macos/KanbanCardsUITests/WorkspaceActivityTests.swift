@@ -72,6 +72,51 @@ final class WorkspaceActivityTests: XCTestCase {
         XCTAssertTrue(viewer.exists)
     }
 
+    func testTeamBoardEditsCanonicalCardAndRefreshesOnReturn() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "--reset-demo-drafts", "--reset-demo-window-layout"]
+        app.launch()
+        defer { app.terminate() }
+        let teams = app.buttons["board.team-boards"]
+        XCTAssertTrue(teams.waitForExistence(timeout: 10), app.debugDescription)
+        teams.click()
+        let sheet = app.sheets.firstMatch
+        let row = sheet.descendants(matching: .any).matching(identifier: "teams.key.Release").firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5), app.debugDescription)
+        row.click()
+        let tile = sheet.descendants(matching: .any).matching(identifier: "teams.card.demo-project.demo-card-licenses").firstMatch
+        XCTAssertTrue(tile.waitForExistence(timeout: 5), app.debugDescription)
+        tile.click()
+        let editor = sheet.textViews["card.document"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 5), app.debugDescription)
+        editor.assertCardTitle("Confirm illustration licenses")
+        let changedTitle = "Release illustration usage"
+        editor.replaceCardTitle(with: changedTitle)
+        let save = sheet.buttons["editor.save"]
+        XCTAssertTrue(save.isEnabled, app.debugDescription)
+        save.click()
+        let saved = sheet.staticTexts.matching(NSPredicate(format: "label == %@ OR value == %@", "Saved", "Saved")).firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: 5), sheet.debugDescription)
+        let close = sheet.buttons["card.close.demo-card-licenses"]
+        waitUntilEnabled(close)
+        close.click()
+        XCTAssertTrue(tile.waitForExistence(timeout: 5), app.debugDescription)
+        let refresh = sheet.buttons["teams.refresh"]
+        waitUntilEnabled(refresh)
+        refresh.click()
+        XCTAssertTrue(element(containing: changedTitle, in: sheet).waitForExistence(timeout: 5), app.debugDescription)
+        sheet.buttons["Done"].click()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
+        app.buttons["board.card.demo-card-licenses"].click()
+        app.textViews["card.document"].assertCardTitle(changedTitle)
+    }
+
+    private func waitUntilEnabled(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"), object: element)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed, file: file, line: line)
+    }
+
     private func attach(_ element: XCUIElement, named name: String) {
         let attachment = XCTAttachment(screenshot: element.screenshot())
         attachment.name = name

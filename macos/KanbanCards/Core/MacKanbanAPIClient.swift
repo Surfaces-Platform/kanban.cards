@@ -6,6 +6,7 @@ struct APIError: LocalizedError, Sendable {
     var isAmbiguousMutation = false
     var sessionGeneration: UUID? = nil
     var isLocalPolicyDenial = false
+    var findings: [NativeCardDocumentFinding] = []
     var isConflict: Bool { statusCode == 409 }
     var isUnauthorized: Bool { statusCode == 401 }
     var errorDescription: String? { message }
@@ -245,6 +246,12 @@ final class KanbanAPIClient {
             body: encode(Body(columnId: columnID, position: position)), version: card.version)
     }
 
+    func setBlocked(_ blocked: Bool, card: Card, projectID: String, in workspace: Workspace) async throws -> CardMutationResult {
+        struct Body: Encodable { var blocked: Bool }
+        return try await request(origin: workspaceOrigin(workspace), path: ["projects", projectID, "cards", card.id],
+            method: "PATCH", body: encode(Body(blocked: blocked)), version: card.version)
+    }
+
     func archiveCard(card: Card, archived: Bool, projectID: String, in workspace: Workspace) async throws -> Card {
         try await archiveCardConfirmed(card: card, archived: archived, projectID: projectID, in: workspace).card
     }
@@ -275,6 +282,15 @@ final class KanbanAPIClient {
         let result: Result = try await request(origin: workspaceOrigin(workspace), path: ["projects", projectID, "activity"],
             query: [URLQueryItem(name: "limit", value: "100")])
         return result.activity
+    }
+
+    func teamNames(in workspace: Workspace) async throws -> [String] {
+        let index: WorkspaceTeamIndex = try await request(origin: workspaceOrigin(workspace), path: ["teams"])
+        return index.teams
+    }
+
+    func teamBoard(_ team: String, in workspace: Workspace) async throws -> WorkspaceTeamBoard {
+        try await request(origin: workspaceOrigin(workspace), path: ["teams", team])
     }
 
     func workspaceActivity(in workspace: Workspace, cursor: String? = nil) async throws -> WorkspaceActivityPage {
@@ -340,9 +356,10 @@ final class KanbanAPIClient {
                 do { try invalidateCredential() }
                 catch { throw APIError(message: "Your session expired. The local session could not be removed. Try signing out again.", statusCode: 401, sessionGeneration: sessionGeneration) }
             }
-            let serverMessage = (try? JSONDecoder().decode(ServerFailure.self, from: data))?.error
-            throw APIError(message: serverMessage ?? "The request could not be completed. Try again.",
-                statusCode: http.statusCode, isAmbiguousMutation: mutation && (http.statusCode == 408 || http.statusCode >= 500), sessionGeneration: sessionGeneration)
+            let failure = try? JSONDecoder().decode(ServerFailure.self, from: data)
+            throw APIError(message: failure?.error ?? "The request could not be completed. Try again.",
+                statusCode: http.statusCode, isAmbiguousMutation: mutation && (http.statusCode == 408 || http.statusCode >= 500),
+                sessionGeneration: sessionGeneration, findings: failure?.findings ?? [])
         }
         do { return try JSONDecoder().decode(Result.self, from: data) }
         catch {
@@ -390,7 +407,7 @@ final class KanbanAPIClient {
 
 private struct ProjectResult: Decodable { var project: Project }
 struct CardMutationResult: Decodable, Sendable { var card: Card; var projectRevision: Int }
-private struct ServerFailure: Decodable { var error: String }
+private struct ServerFailure: Decodable { var error: String; var findings: [NativeCardDocumentFinding]? }
 
 private struct ArchiveBody: Encodable {
     var archivedAt: String?
@@ -405,16 +422,21 @@ private struct CardWriteBody: Encodable {
     var draft: CardDraft
     var creation: Bool
     enum CodingKeys: CodingKey {
-        case title, body, nextActor, nextAction, priority, blockedReason, columnId, position, archivedAt, externalKey
+        case document, title, body, nextActor, nextAction, priority, blockedReason, columnId, position, externalKey
     }
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(draft.title, forKey: .title)
-        try container.encode(draft.body, forKey: .body)
-        try container.encode(draft.nextActor, forKey: .nextActor)
-        try container.encode(draft.nextAction, forKey: .nextAction)
-        try container.encode(draft.priority, forKey: .priority)
-        try container.encode(draft.blockedReason, forKey: .blockedReason)
+        if draft.document != nil {
+            try container.encode(draft.canonicalSource, forKey: .document)
+        } else {
+            // An earlier build may have submitted this exact create with its retry key.
+            try container.encode(draft.title, forKey: .title)
+            try container.encode(draft.body, forKey: .body)
+            try container.encode(draft.nextActor, forKey: .nextActor)
+            try container.encode(draft.nextAction, forKey: .nextAction)
+            try container.encode(draft.priority, forKey: .priority)
+            try container.encode(draft.blockedReason, forKey: .blockedReason)
+        }
         if creation {
             try container.encode(draft.columnId, forKey: .columnId)
             try container.encode(draft.position, forKey: .position)

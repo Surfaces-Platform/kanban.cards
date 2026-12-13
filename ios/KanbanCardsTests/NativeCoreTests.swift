@@ -59,6 +59,40 @@ final class NativeCoreTests: XCTestCase {
         XCTAssertNil(body["version"])
     }
 
+    func testCanonicalWriteKeepsExactMarkdownAndStateCommandsUseOnlyVersionedState() async throws {
+        try await authenticate()
+        let source = "---\r\nteam: Design\r\ncustom: 'kept' # note\r\n---\r\n# Cafe\u{301}\r\n\r\n- **Strong**  \r\n"
+        var draft = CardDraft(columnId: "next")
+        draft.setDocument(source)
+        draft.externalKey = "native-draft:document"
+        URLProtocolStub.state.enqueue(json: Self.cardResult)
+        var card = try await client.createCard(draft, projectID: "project-a", in: workspace, idempotencyKey: "frozen")
+        let post = try XCTUnwrap(URLProtocolStub.state.requests.last)
+        let payload = try jsonBody(post)
+        XCTAssertEqual(Set(payload.keys), ["document", "columnId", "position", "externalKey"])
+        XCTAssertEqual(Array(try XCTUnwrap(payload["document"] as? String).utf8), Array(source.utf8))
+        XCTAssertEqual(post.value(forHTTPHeaderField: "Idempotency-Key"), "frozen")
+
+        draft.id = card.id
+        draft.version = 7
+        URLProtocolStub.state.enqueue(json: Self.cardResult)
+        _ = try await client.updateCard(draft, projectID: "project-a", in: workspace)
+        let patch = try XCTUnwrap(URLProtocolStub.state.requests.last)
+        let text = try jsonBody(patch)
+        XCTAssertEqual(Set(text.keys), ["document"])
+        XCTAssertEqual(Array(try XCTUnwrap(text["document"] as? String).utf8), Array(source.utf8))
+        XCTAssertEqual(patch.value(forHTTPHeaderField: "X-Kanban-Version"), "7")
+
+        card.version = 8
+        URLProtocolStub.state.enqueue(json: Self.cardResult)
+        _ = try await client.setBlocked(false, card: card, projectID: "project-a", in: workspace)
+        let unblock = try XCTUnwrap(URLProtocolStub.state.requests.last)
+        let state = try jsonBody(unblock)
+        XCTAssertEqual(Set(state.keys), ["blocked"])
+        XCTAssertEqual(state["blocked"] as? Bool, false)
+        XCTAssertEqual(unblock.value(forHTTPHeaderField: "X-Kanban-Version"), "8")
+    }
+
     func testWorkspaceActivityUsesValidatedOriginAndPreservesActorAndArchivedContext() async throws {
         try await authenticate()
         URLProtocolStub.state.enqueue(json: #"{"activity":[{"id":"event-a","action":"card.updated","actor":{"channel":"api","label":"Claude Research (pilot)","agentConnectionId":"agent-a"},"summary":"Updated a Card.","projectId":"project-a","cardId":"card-a","createdAt":"2026-10-19T23:00:00.000Z","projectName":"Archived research","projectArchivedAt":"2026-10-19T22:00:00.000Z","cardTitle":"Research"}],"nextCursor":"older-cursor"}"#)

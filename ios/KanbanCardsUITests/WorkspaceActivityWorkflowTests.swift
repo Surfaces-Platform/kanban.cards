@@ -69,6 +69,28 @@ final class WorkspaceActivityWorkflowTests: XCTestCase {
         attach(app, named: "Card Activity preserves agent metadata")
     }
 
+    func testTeamBoardOpensCanonicalCardAndReturnsToItsTeam() {
+        let app = launch([])
+        let teams = app.buttons["workspace.teams"]
+        reveal(teams, in: app)
+        teams.tap()
+        let release = app.buttons["teams.key.Release"]
+        XCTAssertTrue(release.waitForExistence(timeout: 5), app.debugDescription)
+        release.tap()
+        let tile = app.buttons["teams.card.demo-project.demo-card"]
+        XCTAssertTrue(tile.waitForExistence(timeout: 5), app.debugDescription)
+        tile.tap()
+        DocumentEditorActions.assertTitle("Review the iPhone app", in: app)
+        let source = DocumentEditorActions.showSource(in: app)
+        XCTAssertTrue((source.value as? String)?.contains("team: \"Release\"") == true)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.navigationBars["Release"].waitForExistence(timeout: 5), app.debugDescription)
+        app.buttons["teams.refresh"].tap()
+        XCTAssertTrue(tile.waitForExistence(timeout: 5), app.debugDescription)
+        tile.tap()
+        DocumentEditorActions.assertTitle("Review the iPhone app", in: app)
+    }
+
     private func launch(_ arguments: [String]) -> XCUIApplication {
         let application = XCUIApplication()
         application.launchArguments = ["--demo", "--reset-demo-drafts"] + arguments

@@ -46,10 +46,16 @@ Comments appear in the Card details. **Add Comment** opens an inline text editor
 
 The Project window has a native 1024-point minimum width. All layouts, menus, buttons, pickers, text editors, and accessibility behavior use standard Apple components.
 
+## Document cards and team boards
+
+Edit the title and body on the document page. The card menu opens the exact Markdown source, including team, priority and handoff metadata. **Save** commits content. Move, Block, Unblock, Archive and Restore are separate commands. If a move into Review fails its contract, correct the indicated source, save, and choose Review again.
+
+**Team boards** in the workspace sidebar groups tagged cards by home project and column. Opening a card uses the same editing session and draft as its project board. Returning refreshes the team view.
+
 ## Window and editing behavior
 
-1. Click a Card to open its editable fields beside the Column list. Right-click for Open in New Window, Move, Activity, and Archive or Restore. Opening a window preserves the current board view and reuses the same Card's window. Double-click has no separate action. Board or Close Card returns to the full board.
-2. In the pane, Move, Refresh, More, Save, Revert, and Close share one adaptive row aligned with the Column controls. The pane and windows share one draft for each Card. Changes appear in every open presentation immediately. Save or Command-S commits the draft and leaves the fields open. Revert restores the saved Card after confirmation. Switching Cards or closing a window retains unfinished drafts on this Mac. New Cards still use a creation sheet; comments have their own inline composer and Post action.
+1. Click a Card to open its editable document beside the Column list. Right-click for Open in New Window, Move, Activity, and Archive or Restore. Opening a window preserves the current board view and reuses the same Card's window. Double-click has no separate action. Board or Close Card returns to the full board.
+2. In the pane, Move, Refresh, More, Save, Revert, and Close share one adaptive row aligned with the Column controls. The pane and windows share one draft for each Card. Changes appear in every open presentation immediately. Save or Command-S commits the draft and leaves the document open. Revert restores the saved Card after confirmation. Switching Cards or closing a window retains unfinished drafts on this Mac. New Cards still use a creation sheet; comments have their own inline composer and Post action.
 3. Confirmed saves update the board and matching windows without replacing another Card's unsaved draft. A stale Card version requires reconciliation with current server content. Uncertain requests retain their retry identity. Drafts from earlier previews remain available for explicit recovery.
 4. Card actions and shortcuts use the focused Card. Shift-Command-M opens Add Comment, and Command-R refreshes that Card. The File menu offers Save and Revert to Saved. With the board focused, Command-N creates a Card and Shift-Command-N creates a Project.
 5. Sign-out immediately hides private data and closes Card windows. Unconfirmed server revocation remains pending and can be retried. Archived Projects and Cards stay readable and reject edits until restored.

@@ -112,25 +112,17 @@ final class ArchivedProjectWorkflowTests: XCTestCase {
     }
 
     private func assertReadOnlyCard(in app: XCUIApplication, title: String, comment: String) {
-        let titleField = app.textFields["card-title"]
-        XCTAssertTrue(titleField.waitForExistence(timeout: 5), app.debugDescription)
-        assertValue(titleField, equals: title, in: app)
-        XCTAssertFalse(titleField.isEnabled, "An archived Project must freeze even an unarchived Card's title.")
+        let document = DocumentEditorActions.document(app)
+        XCTAssertTrue(document.waitForExistence(timeout: 5), app.debugDescription)
+        DocumentEditorActions.assertTitle(title, in: app)
+        DocumentEditorActions.assertBody("Check the native Card workflow.", in: app)
+        XCTAssertFalse(document.isEnabled)
         let save = app.buttons["card.save"]
         XCTAssertTrue(save.exists)
         XCTAssertFalse(save.isEnabled)
-
-        let description = app.textViews["card-description"]
-        reveal(description, in: app, requireHittable: false)
-        assertValue(description, equals: "Check the native Card workflow.", in: app)
-        XCTAssertFalse(description.isEnabled)
-
-        let moveRow = app.buttons["Move"].firstMatch
-        reveal(moveRow, in: app, requireHittable: false)
-        // iOS may expose a Menu as its Form row plus a nested native Button.
-        let nestedMove = moveRow.buttons.firstMatch
-        let move = nestedMove.exists ? nestedMove : moveRow
-        XCTAssertFalse(move.isEnabled, "Destination-only Move must also be blocked by the archived Project.")
+        let move = app.buttons["card.move"]
+        XCTAssertTrue(move.exists)
+        XCTAssertFalse(move.isEnabled)
 
         let refresh = app.buttons["Refresh"]
         reveal(refresh, in: app)
@@ -167,9 +159,9 @@ final class ArchivedProjectWorkflowTests: XCTestCase {
         XCTAssertTrue(card.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.buttons["New Card"].isEnabled)
         card.tap()
-        let title = app.textFields["card-title"]
+        let title = DocumentEditorActions.document(app)
         XCTAssertTrue(title.waitForExistence(timeout: 5), app.debugDescription)
-        assertValue(title, equals: "Review the iPhone app", in: app)
+        DocumentEditorActions.assertTitle("Review the iPhone app", in: app)
         XCTAssertTrue(title.isEnabled, "Archived navigation must not make the active Project read-only.")
         app.buttons["Close"].tap()
     }

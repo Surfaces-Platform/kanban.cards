@@ -1,0 +1,115 @@
+name: Native document handoff
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'ios/**'
+      - 'macos/**'
+      - 'shared-native/**'
+      - 'src/card-*.ts'
+      - 'scripts/native-document-handoff.sh'
+      - 'scripts/shared-editing-handoff.mjs'
+      - 'tests/native-document-handoff/**'
+      - '.github/workflows/native-document-handoff.yml'
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: xcode-27
+    timeout-minutes: 25
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run build
+      - run: scripts/native-document-handoff.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: synthetic-native-card
+          path: .local/native-document-handoff/workspace.json
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 2
+  browser:
+    needs: native
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: synthetic-native-card
+          path: .local/native-document-handoff
+      - run: npm ci
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test --config tests/native-document-handoff/playwright.config.ts
+
+  native-ui:
+    runs-on: xcode-27
+    timeout-minutes: 25
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - name: Identify the dedicated VM and unlocked console
+        run: |
+          sysctl -n hw.model
+          python3 - <<'PY'
+          import plistlib, subprocess
+          model = subprocess.check_output(["sysctl", "-n", "hw.model"], text=True).strip()
+          hypervisor = subprocess.run(["sysctl", "-n", "kern.hv_vmm_present"], text=True, capture_output=True)
+          if "Virtual" not in model and hypervisor.stdout.strip() != "1":
+              raise SystemExit("Mac UI automation requires a verified virtual machine")
+          root = plistlib.loads(subprocess.check_output(["ioreg", "-a", "-n", "Root", "-d", "1"]))
+          def dictionaries(value):
+              if isinstance(value, dict):
+                  yield value
+                  for child in value.values(): yield from dictionaries(child)
+              if isinstance(value, list):
+                  for child in value: yield from dictionaries(child)
+          sessions = [d for d in dictionaries(root) if d.get("kCGSSessionOnConsoleKey")]
+          if not any(int(s.get("kCGSSessionUserIDKey", 0)) > 0 and not s.get("CGSSessionScreenIsLocked") for s in sessions):
+              raise SystemExit("Mac UI automation requires an unlocked guest console")
+          PY
+      - name: Exercise team navigation, document saving and independent moves
+        run: |
+          xcodebuild -project macos/KanbanCards.xcodeproj -scheme KanbanCards \
+            -configuration Debug -destination 'platform=macOS' -derivedDataPath .local/mac-ui \
+            -resultBundlePath .local/mac-ui.xcresult -parallel-testing-enabled NO \
+            -collect-test-diagnostics never CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGN_ENTITLEMENTS= \
+            -only-testing:KanbanCardsUITests/WorkspaceActivityTests/testTeamBoardEditsCanonicalCardAndRefreshesOnReturn \
+            -only-testing:KanbanCardsUITests/NativeWindowWorkflowTests/testSI005MoveWithDirtyTitleThenExplicitSavePreservesNewColumn test
+      - name: Type into new and existing iPhone documents
+        run: |
+          id=$(xcrun simctl create "Card-typing-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            com.apple.CoreSimulator.SimDeviceType.iPhone-17 com.apple.CoreSimulator.SimRuntime.iOS-27-0)
+          trap 'xcrun simctl shutdown "$id" >/dev/null 2>&1 || true; xcrun simctl delete "$id"' EXIT
+          xcrun simctl boot "$id"
+          xcrun simctl bootstatus "$id" -b
+          xcodebuild -project ios/KanbanCards.xcodeproj -scheme KanbanCards \
+            -configuration Debug -destination "platform=iOS Simulator,id=$id" -derivedDataPath .local/iphone-ui \
+            -resultBundlePath .local/iphone-ui.xcresult -parallel-testing-enabled NO \
+            -collect-test-diagnostics never CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
+            -only-testing:KanbanCardsUITests/NativeWorkflowTests/testCreateProjectAndCard \
+            -only-testing:KanbanCardsUITests/NativeWorkflowTests/testSI001SI005DirectEditingExplicitSaveAndSeparateMove \
+            -only-testing:KanbanCardsUITests/NativeWorkflowTests/testSI004LocalFailureExposesStandardCopyExportAndPreventsSilentClose test
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: native-ui-results
+          path: |
+            .local/mac-ui.xcresult
+            .local/iphone-ui.xcresult
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 2

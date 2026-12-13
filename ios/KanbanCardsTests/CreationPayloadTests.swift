@@ -43,6 +43,25 @@ final class CreationPayloadTests: XCTestCase {
         )
     }
 
+    func testSourceExportAndCopyRetainUnparsedMarkdownAndLegacyRetryKeepsFrozenWireFormat() throws {
+        let source = "---\ncustom: [unfinished\n# Work in progress\n"
+        var doc = CardDraft(columnId: "next")
+        doc.setDocument(source)
+        let pending = PendingCardDraft(draft: doc, key: "new-key")
+        XCTAssertEqual(pending.exportText, source)
+        XCTAssertEqual(pending.freshCopy().draft.document, source)
+
+        var legacy = CardDraft(columnId: "next")
+        legacy.title = "Original request"
+        legacy.externalKey = "original-client"
+        let frozen = PendingCardDraft(draft: legacy, key: "old-key", submitted: legacy)
+        var reopened = try JSONDecoder().decode(PendingCardDraft.self, from: JSONEncoder().encode(frozen))
+        reopened.prepareRequest()
+        XCTAssertNil(reopened.submitted?.document)
+        XCTAssertEqual(reopened.key, "old-key")
+        XCTAssertEqual(reopened.submitted, legacy)
+    }
+
     func testProjectExportPreservesExactNameAndDescription() {
         let draft = ProjectDraft(
             name: "  Project name  ", description: "First paragraph.\n\n  More detail.\n")
@@ -130,6 +149,7 @@ final class CreationPayloadTests: XCTestCase {
         var draft = CardDraft(columnId: "next")
         draft.title = "Original request"
         draft.body = "First submitted body"
+        draft.setDocument(draft.canonicalSource)
         draft.externalKey = "original-creation-key"
         var pending = PendingCardDraft(draft: draft, key: "original-idempotency-key")
         pending.prepareRequest()

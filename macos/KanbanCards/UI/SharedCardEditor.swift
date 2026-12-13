@@ -142,13 +142,6 @@ struct SharedCardEditorView: View {
             .accessibilityIdentifier("editor.save")
     }
 
-    private var columnOptions: [NativePopUpOption<String>] {
-        let available = session.columns.map { NativePopUpOption(title: $0.name, value: $0.id) }
-        guard !session.columns.contains(where: { $0.id == session.pending.draft.columnId }) else { return available }
-        return [.init(title: session.pending.draft.columnId.isEmpty ? "Choose a Column" : "Unavailable Column",
-                      value: session.pending.draft.columnId)] + available
-    }
-
     private var editorForm: some View {
         Form {
             if session.saving {
@@ -216,51 +209,22 @@ struct SharedCardEditorView: View {
             if session.isReadOnly {
                 Section { Text("This Card or its Project is unavailable, archived, or read-only. Your local draft is retained.") }
             }
-            Section {
-                TextField(text: $session.pending.draft.title) {
-                    Text("Title (required)").foregroundStyle(Color.primary)
-                }
-                .accessibilityIdentifier("editor.title")
-                LabeledContent("Column", value: session.columns.first { $0.id == session.currentCard?.columnId }?.name ?? "Unavailable")
-                LabeledContent {
-                    NativePopUpPicker(label: "Next actor", selection: $session.pending.draft.nextActor,
-                        options: [.init(title: "Unassigned", value: CardNextActor?.none)]
-                            + CardNextActor.allCases.map { .init(title: $0.label, value: Optional($0)) },
-                        identifier: "editor.next-actor")
-                } label: {
-                    Text("Next actor").foregroundStyle(Color.primary)
-                }
-                LabeledContent {
-                    NativePopUpPicker(label: "Priority", selection: $session.pending.draft.priority,
-                        options: [.init(title: "Unset", value: CardPriority?.none)]
-                            + CardPriority.allCases.map { .init(title: $0.rawValue, value: Optional($0)) },
-                        identifier: "editor.priority")
-                } label: {
-                    Text("Priority").foregroundStyle(Color.primary)
-                }
-                TextField(text: $session.pending.draft.nextAction, axis: .vertical) {
-                    Text("Next action").foregroundStyle(Color.primary)
-                }
-                TextField(text: $session.pending.draft.blockedReason, axis: .vertical) {
-                    Text("Blocker").foregroundStyle(Color.primary)
-                }
-                if session.columns.isEmpty {
-                    Text("This Project has no available Columns. Refresh the Project before saving.")
-                        .font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("editor.validation")
-                } else if !session.columns.contains(where: { $0.id == session.pending.draft.columnId }) {
-                    Text("The Column in this draft is unavailable. Choose an available Column before saving.")
-                        .font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("editor.validation")
-                }
-            } header: {
-                Text("Card")
+            if session.isDirty && session.pending.draft.documentTitleIsMissing {
+                Text("Enter a title on the first line.").font(.caption)
+                    .accessibilityIdentifier("editor.validation")
             }
-            .disabled(session.editingDisabled || cardEditingDisabled)
-            Section("Description") {
-                TextEditor(text: $session.pending.draft.body)
-                    .frame(minHeight: 180)
-                    .accessibilityLabel("Description")
-                    .accessibilityIdentifier("editor.body")
-            }.disabled(session.editingDisabled || cardEditingDisabled)
+            if !session.findings.isEmpty {
+                Section("Check the document") {
+                    ForEach(session.findings, id: \.ruleId) { finding in
+                        Button(finding.message) { session.revealFinding(finding) }
+                            .accessibilityHint("Edit Markdown at line \(finding.line)")
+                    }
+                }
+            }
+            NativeCardDocumentEditor(document: Binding(get: { session.pending.draft.canonicalSource }, set: session.editDocument),
+                sourceMode: session.sourceMode, isEditable: !session.editingDisabled && !cardEditingDisabled,
+                focusLine: session.focusLine)
+                .frame(minHeight: 280)
             if session.pending.requiresConflictReview == true {
                 Section("Review saved changes") {
                     Text("Saved changes to untouched fields have been included. Choose which value to keep for each remaining field before saving.")
@@ -269,7 +233,9 @@ struct SharedCardEditorView: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(field.label).font(.headline)
                                 LabeledContent("Your draft", value: session.pending.draft.value(for: field))
-                                LabeledContent("Saved", value: CardDraft(card: latest).value(for: field))
+                                LabeledContent("Saved", value: field == .document
+                                    ? session.pending.draft.savedDocumentChoice ?? CardDraft(card: latest).canonicalSource
+                                    : CardDraft(card: latest).value(for: field))
                                 if field == .placement {
                                     Text("Moving a Card is a separate action. Text Save will keep the saved destination.")
                                     Button("Move to Proposed Column") { Task { await session.moveToProposedColumn() } }

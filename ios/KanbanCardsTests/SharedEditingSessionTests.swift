@@ -62,6 +62,72 @@ final class SharedEditingSessionTests: XCTestCase {
         }
     }
 
+    func testConflictChoicesSurviveRelaunchAndCarryIndependentChangesFromBothEditors() throws {
+        var base = baseline()
+        base.document = "---\nteam: Design\ncustom: keep # exact\n---\n# Initial\n\nOld body\n"
+        let editing = editing(base)
+        let local = try XCTUnwrap(base.document).replacingOccurrences(of: "Initial", with: "My title")
+        editing.pending.draft.setDocument(local)
+        editing.edited()
+        var remote = base
+        remote.version += 1
+        remote.document = base.document?.replacingOccurrences(of: "Initial", with: "Saved title")
+            .replacingOccurrences(of: "team: Design", with: "team: Support")
+        editing.receive(remote)
+        XCTAssertEqual(editing.conflicts, [.document])
+        let combined = local.replacingOccurrences(of: "team: Design", with: "team: Support")
+        XCTAssertEqual(editing.pending.draft.canonicalSource, combined)
+
+        editing.pending.draft.setDocument(combined.replacingOccurrences(of: "Old body", with: "Additional local text"))
+        editing.edited()
+        let reopened = CardEditingSession(model: model, workspace: workspace, projectID: "project-a", card: remote)
+        reopened.load()
+        XCTAssertEqual(reopened.conflicts, [.document])
+        reopened.resolve(.document, useSaved: true)
+        let expected = try XCTUnwrap(remote.document).replacingOccurrences(of: "Old body", with: "Additional local text")
+        XCTAssertEqual(reopened.pending.draft.canonicalSource, expected)
+        XCTAssertTrue(reopened.conflicts.isEmpty)
+        XCTAssertTrue(reopened.dirty)
+        XCTAssertTrue(SliceURLProtocol.state.requests.filter { $0.method == "PATCH" }.isEmpty)
+    }
+
+    func testRejectedMoveReturnsSourceLineAndWaitsForExplicitSaveAndMove() async throws {
+        var base = baseline()
+        base.document = "# Initial\n\nBody\n"
+        let session = editing(base)
+        try enqueueProject(base)
+        SliceURLProtocol.state.enqueue(status: 422, json: #"{"error":"Add a check.","findings":[{"ruleId":"handoff.check","field":"body","line":3,"message":"Add a check."}]}"#)
+        await session.move(to: "doing")
+        XCTAssertEqual(session.findings, [.init(ruleId: "handoff.check", field: "body", line: 3, message: "Add a check.")])
+        XCTAssertEqual(session.latest.columnId, "next")
+        XCTAssertNil(session.pending.move)
+        let repaired = "# Initial\n\n## Acceptance checks\n- Confirm results\n"
+        session.pending.draft.setDocument(repaired)
+        session.edited()
+        XCTAssertEqual(SliceURLProtocol.state.requests.filter { $0.method == "PATCH" }.count, 1)
+
+        var saved = base
+        saved.document = repaired
+        saved.version += 1
+        try enqueueProject(base)
+        try enqueueCard(saved)
+        try enqueueRefresh(saved)
+        await session.save()
+        XCTAssertEqual(session.latest.columnId, "next")
+        XCTAssertTrue(session.findings.isEmpty)
+        var moved = saved
+        moved.version += 1
+        moved.columnId = "doing"
+        try enqueueProject(saved)
+        try enqueueCard(moved)
+        try enqueueRefresh(moved)
+        await session.move(to: "doing")
+        let patches = SliceURLProtocol.state.requests.filter { $0.method == "PATCH" }
+        XCTAssertEqual(patches.count, 3)
+        XCTAssertEqual(try patches.map { Set(try body($0).keys) }, [["columnId"], ["document"], ["columnId"]])
+        XCTAssertEqual(session.latest.columnId, "doing")
+    }
+
     func testSI001SI005DirtyTitleMoveDoneThenSaveNeverReturnsToNext() async throws {
         let base = baseline()
         let session = editing(base)

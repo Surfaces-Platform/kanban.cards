@@ -2,6 +2,15 @@ import Foundation
 import Observation
 import SwiftUI
 
+extension CardDraft {
+    var documentTitleIsMissing: Bool {
+        guard title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        // A malformed source can have no projection yet. Submit it for a precise server finding.
+        if let document, NativeCardDocumentCodec.values(document) == nil { return false }
+        return true
+    }
+}
+
 struct CardDraftActions {
     var canSave: Bool
     var canRevert: Bool
@@ -67,6 +76,9 @@ final class SharedCardEditingSession {
     private(set) var moveReceiptPersisted = false
     private(set) var conflicts: Set<CardDraftField> = []
     private(set) var latest: Card?
+    var sourceMode = false
+    var focusLine: Int?
+    var findings: [NativeCardDocumentFinding] = []
     var errorMessage: String?
     private(set) var persistenceError: String?
     private(set) var refreshError: String?
@@ -114,7 +126,8 @@ final class SharedCardEditingSession {
     }
     var isDirty: Bool {
         guard let savedCard else { return false }
-        return CardDraftField.allCases.contains { !pending.draft.matches(CardDraft(card: savedCard), field: $0) }
+        let saved = CardDraft(card: savedCard)
+        return !pending.draft.matchesEditableFields(of: saved) || !pending.draft.matches(saved, field: .placement)
     }
     var interactionLocked: Bool {
         saving || reviewingConflict || persistenceFailed || (pending.confirmed != nil && !receiptPersisted)
@@ -123,11 +136,31 @@ final class SharedCardEditingSession {
         !sessionIsCurrent || saving || reviewingConflict || draftLoadFailed || isReadOnly
             || pending.submitted != nil || pending.confirmed != nil || pendingMove != nil
     }
+    var canChangeState: Bool {
+        !editingDisabled && !persistenceFailed && alternatives.isEmpty && conflicts.isEmpty && pending.requiresConflictReview != true
+    }
+
+    func editDocument(_ source: String) {
+        guard !editingDisabled else { return }
+        pending.draft.setDocument(source)
+        savedMessage = nil
+    }
+
+    func revealFinding(_ finding: NativeCardDocumentFinding) {
+        sourceMode = true
+        focusLine = finding.line
+    }
+
+    func toggleSource() {
+        focusLine = nil
+        sourceMode.toggle()
+    }
+
     var canSave: Bool {
         sessionIsCurrent && !saving && !reviewingConflict && !draftLoadFailed
             && (pendingMove != nil || pending.confirmed != nil || pending.submitted != nil || (!isReadOnly && alternatives.isEmpty
                 && conflicts.isEmpty && pending.requiresConflictReview != true && (isDirty || pending.submitted != nil)
-                && !pending.draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && !pending.draft.documentTitleIsMissing
                 && columns.contains { $0.id == pending.draft.columnId }))
     }
     var canRevert: Bool {
@@ -142,7 +175,7 @@ final class SharedCardEditingSession {
     }
     var recoveryText: String {
         let move = pendingMove.map { "Retained Move: Column \($0.columnID), position \($0.position), source version \($0.card.version), \($0.confirmedCard == nil ? "outcome unconfirmed" : "confirmed; cleanup pending")\n\n" } ?? ""
-        return move + "Title: \(pending.draft.title)\nColumn: \(pending.draft.columnId)\nNext actor: \(pending.draft.nextActor?.label ?? "Unassigned")\nPriority: \(pending.draft.priority?.rawValue ?? "Unset")\nNext action: \(pending.draft.nextAction)\nBlocker: \(pending.draft.blockedReason)\n\n\(pending.draft.body)"
+        return move + pending.draft.canonicalSource
     }
 
     func load() {
@@ -204,7 +237,10 @@ final class SharedCardEditingSession {
               pending.confirmed == nil else { return }
         let result = pending.draft.reconcile(base: base, latest: current)
         let currentDraft = CardDraft(card: current)
-        let unresolved = conflicts.filter { !result.draft.matches(currentDraft, field: $0) }
+        let unresolved = conflicts.filter { field in
+            if field == .document { return result.draft.savedDocumentChoice != nil }
+            return !result.draft.matches(currentDraft, field: field)
+        }
         suppressPersistence = true
         pending.draft = result.draft
         conflicts = result.conflicts.union(unresolved)
@@ -221,6 +257,7 @@ final class SharedCardEditingSession {
         guard useSaved || field != .placement else { return }
         suppressPersistence = true
         if useSaved { pending.draft.adopt(CardDraft(card: savedCard), field: field) }
+        if field == .document { pending.draft.savedDocumentChoice = nil }
         conflicts.remove(field)
         pending.requiresConflictReview = !conflicts.isEmpty
         pending.key = UUID().uuidString
@@ -296,6 +333,7 @@ final class SharedCardEditingSession {
             if pendingMove?.confirmedCard != nil { finishConfirmedMove() }
             else if let apiError = error as? APIError, let status = apiError.statusCode,
                     status < 500, !apiError.isAmbiguousMutation { pendingMove = nil; persist() }
+            if let apiError = error as? APIError, !apiError.findings.isEmpty { findings = apiError.findings }
             if (error as? APIError)?.isUnauthorized == true { model.handle(error) }
             throw error
         }
@@ -329,6 +367,7 @@ final class SharedCardEditingSession {
         do {
             try model.drafts.save(record, ownerID: ownerID, resourceKey: resourceKey)
             pendingMove = nil; moveReceiptPersisted = false; persistenceFailed = false; persistenceError = nil
+            findings = []
             savedMessage = "Card moved. Local text has not been saved."
         } catch {
             persistenceFailed = true
@@ -371,7 +410,11 @@ final class SharedCardEditingSession {
         suppressPersistence = false
         if let current = currentCard, pending.submitted == nil, pending.confirmed == nil {
             savedCard = current
-            conflicts = Set(CardDraftField.allCases.filter { !pending.draft.matches(CardDraft(card: current), field: $0) })
+            let isDocument = pending.draft.document != nil || current.document != nil
+            if isDocument { pending.draft = pending.draft.reconcile(base: current, latest: current).draft }
+            let fields: [CardDraftField] = isDocument ? [.document, .placement] : CardDraftField.allCases.filter { $0 != .document }
+            conflicts = Set(fields.filter { !pending.draft.matches(CardDraft(card: current), field: $0) })
+            if conflicts.contains(.document) { pending.draft.savedDocumentChoice = CardDraft(card: current).canonicalSource }
             pending.draft.version = current.version
             pending.draft.archivedAt = current.archivedAt
             pending.draft.externalKey = current.externalKey
@@ -443,6 +486,7 @@ final class SharedCardEditingSession {
         savedMessage = nil
         errorMessage = nil
         defer { saving = false }
+        findings = []
         if pendingMove != nil {
             do {
                 if pendingMove?.confirmedCard != nil { finishConfirmedMove() }
@@ -505,7 +549,8 @@ final class SharedCardEditingSession {
                 suppressPersistence = false
             }
             persist()
-            if (error as? APIError)?.isUnauthorized == true { model.handle(error) }
+            if let apiError = error as? APIError, !apiError.findings.isEmpty { findings = apiError.findings }
+            else if (error as? APIError)?.isUnauthorized == true { model.handle(error) }
             else { errorMessage = error.localizedDescription }
             return
         }
@@ -525,7 +570,7 @@ final class SharedCardEditingSession {
             pending.submitted = nil
             pending.key = UUID().uuidString
             suppressPersistence = false
-            if submitted.matchesEditableFields(of: CardDraft(card: current)) {
+            if submitted.matchesSubmittedText(on: current) {
                 // Matching current values cannot attribute a lost PATCH response.
                 suppressPersistence = true
                 pending.draft = CardDraft(card: current)
@@ -609,6 +654,7 @@ final class SharedCardEditingSession {
             refreshError = nil
             errorMessage = nil
             savedMessage = nil
+            findings = []
             suppressPersistence = false
             removeLegacyCopies()
         } catch {

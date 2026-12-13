@@ -36,7 +36,7 @@ struct CardEditor: View {
 
     var body: some View {
         Group {
-            if let card {
+            if card != nil {
                 if let editingSession, editingSession.sessionIsCurrent {
                     SharedCardEditorView(session: editingSession, presentation: presentation,
                         onInteractionLockChanged: onInteractionLockChanged,
@@ -74,6 +74,9 @@ private struct NewCardEditor: View {
     @State private var scopedResourceKey = ""
     @State private var legacyDraft: PendingCardDraft?
     @State private var pending: PendingCardDraft
+    @State private var showingSource = false
+    @State private var focusLine: Int?
+    @State private var findings: [NativeCardDocumentFinding] = []
     @State private var saving = false
     @State private var errorMessage: String?
     @State private var latest: Card?
@@ -105,7 +108,10 @@ private struct NewCardEditor: View {
         self.onClose = onClose
         self.onInteractionLockChanged = onInteractionLockChanged
         var draft = card.map(CardDraft.init(card:)) ?? CardDraft(columnId: columnID ?? "")
-        if card == nil { draft.externalKey = "native-macos-draft:\(UUID().uuidString)" }
+        if card == nil {
+            draft.externalKey = "native-macos-draft:\(UUID().uuidString)"
+            draft.setDocument("# ")
+        }
         _pending = State(initialValue: PendingCardDraft(draft: draft, key: UUID().uuidString))
     }
 
@@ -135,7 +141,7 @@ private struct NewCardEditor: View {
     private var submissionDisabled: Bool {
         !sessionIsCurrent || saving || reviewingConflict || draftLoadFailed || legacyDraft != nil
             || (pending.confirmed == nil && (isReadOnly || pending.requiresConflictReview == true
-                || pending.draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || pending.draft.documentTitleIsMissing
                 || !columns.contains(where: { $0.id == pending.draft.columnId })))
     }
 
@@ -209,6 +215,7 @@ private struct NewCardEditor: View {
                 .navigationTitle(presentation == .window ? "Edit \(card?.title ?? "Card")" : (card == nil ? "New Card" : "Edit Card"))
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { cancelButton }
+                    ToolbarItem { creationActions }
                     ToolbarItem(placement: .confirmationAction) {
                         if presentation == .window {
                             saveButton.keyboardShortcut("s", modifiers: .command)
@@ -225,6 +232,7 @@ private struct NewCardEditor: View {
             HStack {
                 Text("Edit Card").font(.headline)
                 Spacer(minLength: 8)
+                creationActions
                 cancelButton
                 saveButton.keyboardShortcut("s", modifiers: .command)
             }
@@ -238,6 +246,16 @@ private struct NewCardEditor: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Edit Card")
         .accessibilityIdentifier("card.inline-editor.\(card?.id ?? "new")")
+    }
+
+    private var documentLocked: Bool {
+        saving || draftLoadFailed || isReadOnly || pending.submitted != nil || pending.confirmed != nil || legacyDraft != nil
+    }
+
+    private var creationActions: some View {
+        Menu("Card actions", systemImage: "ellipsis.circle") {
+            Button(showingSource ? "Show Document" : "Edit Markdown Source") { focusLine = nil; showingSource.toggle() }
+        }.labelStyle(.iconOnly)
     }
 
     private var editorForm: some View {
@@ -256,58 +274,29 @@ private struct NewCardEditor: View {
                     ? "This Card is unavailable or archived, or its Project is archived. Your local draft is retained."
                     : "This board is read-only in this session. Your local draft is retained.") }
             }
-            Section {
-                TextField("Title (required)", text: $pending.draft.title)
-                    .accessibilityIdentifier("editor.title")
-                Picker("Column", selection: $pending.draft.columnId) {
-                    if !columns.contains(where: { $0.id == pending.draft.columnId }) {
-                        Text(pending.draft.columnId.isEmpty ? "Choose a Column" : "Unavailable Column").tag(pending.draft.columnId)
+            Picker("Create in", selection: $pending.draft.columnId) {
+                if !columns.contains(where: { $0.id == pending.draft.columnId }) {
+                    Text(pending.draft.columnId.isEmpty ? "Choose a Column" : "Unavailable Column").tag(pending.draft.columnId)
+                }
+                ForEach(columns) { Text($0.name).tag($0.id) }
+            }.disabled(documentLocked)
+            if let validationMessage, pending.confirmed == nil { Text(validationMessage).font(.caption).accessibilityIdentifier("editor.validation") }
+            if !findings.isEmpty {
+                Section("Check the document") {
+                    ForEach(findings, id: \.ruleId) { finding in
+                        Button(finding.message) { focusLine = finding.line; showingSource = true }
+                            .accessibilityHint("Edit Markdown at line \(finding.line)")
                     }
-                    ForEach(columns) { Text($0.name).tag($0.id) }
-                }
-                Picker("Next actor", selection: $pending.draft.nextActor) {
-                    Text("Unassigned").tag(CardNextActor?.none)
-                    ForEach(CardNextActor.allCases) { Text($0.label).tag(Optional($0)) }
-                }
-                Picker("Priority", selection: $pending.draft.priority) {
-                    Text("Unset").tag(CardPriority?.none)
-                    ForEach(CardPriority.allCases) { Text($0.rawValue).tag(Optional($0)) }
-                }
-                TextField("Next action", text: $pending.draft.nextAction, axis: .vertical)
-                TextField("Blocker", text: $pending.draft.blockedReason, axis: .vertical)
-                if let validationMessage, pending.confirmed == nil {
-                    Text(validationMessage)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("editor.validation")
-                }
-            } header: {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Card")
-                    Text("\(model.project(id: projectID, in: workspace)?.name ?? "Unavailable") · \(workspace.name)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                 }
             }
-            .disabled(saving || draftLoadFailed || isReadOnly || pending.submitted != nil || pending.confirmed != nil || legacyDraft != nil)
-            Section {
-                TextEditor(text: $pending.draft.body)
-                    .frame(minHeight: 180)
-                    .accessibilityLabel("Description")
-                    .accessibilityIdentifier("editor.body")
-            } header: {
-                Text("Description")
-            } footer: {
-                if !hasProminentDraftStatus && pending.confirmed == nil {
-                    Text("Cancel keeps a draft on this Mac. Discard Draft removes it.")
-                        .accessibilityIdentifier("editor.draft-status")
-                }
-            }.disabled(saving || draftLoadFailed || isReadOnly || pending.submitted != nil || pending.confirmed != nil || legacyDraft != nil)
+            NativeCardDocumentEditor(document: Binding(get: { pending.draft.canonicalSource }, set: { pending.draft.setDocument($0) }),
+                sourceMode: showingSource, isEditable: !documentLocked, focusLine: focusLine)
+                .frame(minHeight: 280)
             if pending.requiresConflictReview == true {
                 Section("Review saved changes") {
                     Text("This Card changed after your draft began. Your draft is above; the saved values are below. Keeping your draft means the next save replaces every editable field, including fields you did not change locally.")
                     if let latest {
-                        Text("Different fields: \(CardDraftComparison.differingFields(pending.draft, from: latest).joined(separator: ", ")).")
+                        Text(pending.draft.matchesEditableFields(of: CardDraft(card: latest)) ? "The saved document matches this draft." : "The saved document differs from this draft.")
                         SavedCardValues(card: latest, columns: columns)
                         Button("Keep My Draft for Next Save") {
                             guard sessionIsCurrent else { return }
@@ -360,6 +349,7 @@ private struct NewCardEditor: View {
     }
 
     private var validationMessage: String? {
+        if pending.draft.documentTitleIsMissing { return "Enter a title on the first line." }
         if columns.isEmpty { return "This Project has no available Columns. Refresh the Project before creating or moving a Card." }
         if !columns.contains(where: { $0.id == pending.draft.columnId }) {
             return "The Column in this draft is unavailable. Choose an available Column before saving."
@@ -392,7 +382,7 @@ private struct NewCardEditor: View {
                 .accessibilityIdentifier("editor.draft-status")
             if let persistenceError {
                 Text(persistenceError)
-                DraftRecoveryActions(text: "Title: \(pending.draft.title)\nColumn: \(pending.draft.columnId)\nNext actor: \(pending.draft.nextActor?.label ?? "Unassigned")\nPriority: \(pending.draft.priority?.rawValue ?? "Unset")\nNext action: \(pending.draft.nextAction)\nBlocker: \(pending.draft.blockedReason)\n\n\(pending.draft.body)", filename: "card-draft", isActive: sessionIsCurrent) { errorMessage = $0 }
+                DraftRecoveryActions(text: pending.draft.canonicalSource, filename: "card-draft", isActive: sessionIsCurrent) { errorMessage = $0 }
                 Button("Retry Saving Local Draft") { persist() }.disabled(saving)
             }
         }
@@ -480,7 +470,9 @@ private struct NewCardEditor: View {
         if pending.confirmed != nil { cleanupConfirmedDraft(); return }
         guard !isReadOnly, pending.requiresConflictReview != true else { return }
         let retryingUncertainRequest = pending.submitted != nil
+        findings = []
         if pending.submitted == nil {
+            pending.draft.setDocument(pending.draft.canonicalSource)
             if let project = model.project(id: projectID, in: workspace) {
                 let oldColumn = project.cards.first { $0.id == pending.draft.id }?.columnId
                 if pending.draft.id == nil || oldColumn != pending.draft.columnId {
@@ -519,7 +511,8 @@ private struct NewCardEditor: View {
                 pending.key = UUID().uuidString
             }
             persist()
-            if (error as? APIError)?.isUnauthorized == true { model.handle(error) }
+            if let apiError = error as? APIError, !apiError.findings.isEmpty { findings = apiError.findings }
+            else if (error as? APIError)?.isUnauthorized == true { model.handle(error) }
             else { errorMessage = error.localizedDescription }
             return
         }
@@ -1096,31 +1089,14 @@ struct SavedCardValues: View {
     let card: Card
     let columns: [Column]
     var body: some View {
-        LabeledContent("Title", value: card.title)
+        Text(verbatim: CardDraft(card: card).canonicalSource)
+            .font(.body.monospaced()).textSelection(.enabled)
+            .accessibilityLabel("Latest saved Markdown")
         LabeledContent("Column", value: columns.first { $0.id == card.columnId }?.name ?? "Unavailable")
-        LabeledContent("Next actor", value: card.nextActor?.label ?? "Unassigned")
-        LabeledContent("Priority", value: card.priority?.rawValue ?? "Unset")
-        LabeledContent("Next action", value: card.nextAction.isEmpty ? "No next action yet" : card.nextAction)
-        LabeledContent("Blocker", value: card.blockedReason.isEmpty ? "None" : card.blockedReason)
-        Text(verbatim: card.body).textSelection(.enabled).accessibilityLabel("Latest saved description")
         LabeledContent("Version", value: String(card.version))
     }
 }
 
-
-enum CardDraftComparison {
-    static func differingFields(_ draft: CardDraft, from card: Card) -> [String] {
-        var fields: [String] = []
-        if draft.title != card.title { fields.append("Title") }
-        if draft.body != card.body { fields.append("Description") }
-        if draft.columnId != card.columnId { fields.append("Column") }
-        if draft.nextActor != card.nextActor { fields.append("Next actor") }
-        if draft.priority != card.priority { fields.append("Priority") }
-        if draft.nextAction != card.nextAction { fields.append("Next action") }
-        if draft.blockedReason != card.blockedReason { fields.append("Blocker") }
-        return fields.isEmpty ? ["None"] : fields
-    }
-}
 
 enum ProjectDraftComparison {
     static func differingFields(_ draft: ProjectDraft, from project: Project) -> [String] {

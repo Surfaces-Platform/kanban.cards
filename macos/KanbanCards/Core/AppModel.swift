@@ -583,12 +583,25 @@ final class AppModel {
                     guard previous.version == draft.version else { throw AppFailure.conflict }
                 }
                 let timestamp = ServerTimestamp.string()
-                saved = Card(id: draft.id ?? UUID().uuidString, externalKey: draft.externalKey,
+                var updated = Card(id: draft.id ?? UUID().uuidString, externalKey: draft.externalKey,
                     title: draft.title, body: draft.body, nextActor: draft.nextActor, nextAction: draft.nextAction,
                     priority: draft.priority, blockedReason: draft.blockedReason, columnId: previous?.columnId ?? draft.columnId,
                     position: previous?.position ?? draft.position, version: (previous?.version ?? 0) + 1,
                     archivedAt: previous?.archivedAt, createdAt: previous?.createdAt ?? timestamp,
                     updatedAt: timestamp, comments: previous?.comments ?? [])
+                if draft.document != nil {
+                    let source = draft.canonicalSource
+                    let contract = previous?.contractId ?? current.defaultContractId ?? "basic@1"
+                    try validateDemoDocument(source, contract: contract, columnID: updated.columnId, project: current)
+                    updated.document = source
+                    updated.contractId = contract
+                    let values = NativeCardDocumentCodec.values(source)
+                    updated.team = values?.team
+                    updated.blocked = previous?.isBlocked ?? false
+                    let blocker = values?.blocker ?? ""
+                    updated.blockedReason = updated.isBlocked ? (blocker.isEmpty ? "Blocked" : blocker) : ""
+                }
+                saved = updated
                 current.cards.removeAll { $0.id == saved.id }
                 current.cards.append(saved)
                 current.revision += 1
@@ -691,6 +704,8 @@ final class AppModel {
         if isDemo {
             var updated = project
             guard let index = updated.cards.firstIndex(where: { $0.id == card.id }) else { throw AppFailure.missingCard }
+            try validateDemoDocument(CardDraft(card: card).canonicalSource, contract: card.contractId ?? "basic@1",
+                columnID: columnID, project: project)
             updated.cards[index].columnId = columnID; updated.cards[index].position = position
             updated.cards[index].version += 1; updated.cards[index].updatedAt = ServerTimestamp.string()
             updated.revision += 1
@@ -706,6 +721,48 @@ final class AppModel {
             await refreshAfterConfirmedMutation(projectID: projectID, in: workspace, confirmation: "Card moved.", onFailure: onRefreshFailure)
             try requireCurrent(operation, session: session, in: workspace)
             return result.card
+        } catch {
+            handleScopeFailure(error, operation: operation, in: workspace, projectID: projectID)
+            throw error
+        }
+    }
+
+    private func validateDemoDocument(_ source: String, contract: String, columnID: String, project: Project) throws {
+        let findings = NativeCardDocumentCodec.findings(document: source, contractId: contract, isReview: columnID == project.reviewColumnId)
+        if let first = findings.first { throw APIError(message: first.message, statusCode: 422, findings: findings) }
+    }
+
+    func setBlocked(_ blocked: Bool, card: Card, projectID: String, in workspace: Workspace,
+                    onRefreshFailure: ((String) -> Void)? = nil) async throws {
+        try requireAccess(workspace)
+        guard canEditProject(id: projectID, in: workspace), var project = project(id: projectID, in: workspace),
+              project.archivedAt == nil else { throw AppFailure.readOnlyProject }
+        guard let index = project.cards.firstIndex(where: { $0.id == card.id }), project.cards[index].archivedAt == nil else {
+            throw AppFailure.readOnlyCard
+        }
+        guard project.cards[index].version == card.version else { throw AppFailure.conflict }
+        let operation = sessionID
+        let generation = api.sessionGeneration
+        if isDemo {
+            let source = CardDraft(card: card).canonicalSource
+            let blocker = NativeCardDocumentCodec.values(source)?.blocker ?? card.blockedReason
+            project.cards[index].document = source
+            project.cards[index].blocked = blocked
+            project.cards[index].blockedReason = blocked ? (blocker.isEmpty ? "Blocked" : blocker) : ""
+            project.cards[index].version += 1
+            project.cards[index].updatedAt = ServerTimestamp.string()
+            project.revision += 1
+            record(blocked ? "Blocked \(card.title)." : "Unblocked \(card.title).", cardID: card.id, project: &project)
+            cacheConfirmedProject(project, in: workspace)
+            return
+        }
+        do {
+            let result = try await api.setBlocked(blocked, card: card, projectID: projectID, in: workspace)
+            try requireCurrent(operation, session: generation, in: workspace)
+            cacheConfirmedCard(result.card, projectRevision: result.projectRevision, projectID: projectID, in: workspace)
+            await refreshAfterConfirmedMutation(projectID: projectID, in: workspace,
+                confirmation: blocked ? "Card blocked." : "Card unblocked.", onFailure: onRefreshFailure)
+            try requireCurrent(operation, session: generation, in: workspace)
         } catch {
             handleScopeFailure(error, operation: operation, in: workspace, projectID: projectID)
             throw error
@@ -1082,16 +1139,23 @@ final class AppModel {
                     Comment(id: "demo-comment-signup-2", body: "Keep the shorter introduction for launch.", author: "You", createdAt: timestamp)]
             default: comments = []
             }
-            return Card(id: "demo-card-\(sample.id)", title: sample.title, body: sample.body,
+            var card = Card(id: "demo-card-\(sample.id)", title: sample.title, body: sample.body,
                 nextActor: sample.actor, nextAction: sample.action, priority: sample.priority,
                 blockedReason: sample.blocker, columnId: sample.column, position: Double(index),
                 version: 1, createdAt: timestamp, updatedAt: timestamp, comments: comments)
+            if sample.id == "licenses" {
+                card.contractId = "handoff@1"
+                card.team = "Release"
+                card.document = NativeCardDocumentCodec.updating(CardDraft(card: card).canonicalSource, changes: ["team": card.team])
+                card.blocked = true
+            }
+            return card
         }
         return Project(id: "demo-project", name: "Atlas website", description: "Prepare a clear, accessible launch experience.",
             columns: defaultColumns, cards: cards, activity: [Activity(id: "demo-activity-homepage", action: "card.updated",
                 actor: ActivityActor(channel: "api", label: "Codex Writer (demo)", agentConnectionId: "demo-codex"),
                 summary: "Updated homepage hierarchy.", projectId: "demo-project", cardId: "demo-card-homepage", createdAt: timestamp)],
-            revision: 1, createdAt: timestamp, updatedAt: timestamp)
+            defaultContractId: "basic@1", reviewColumnId: "done", revision: 1, createdAt: timestamp, updatedAt: timestamp)
     }
 }
 

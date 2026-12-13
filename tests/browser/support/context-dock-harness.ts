@@ -63,6 +63,7 @@ export interface BrowserHarness {
 }
 
 export interface BrowserHarnessOptions {
+  savedWorkspace?: string;
   sessionTtlSeconds?: number;
 }
 
@@ -103,6 +104,7 @@ export async function startBrowserHarness(options: BrowserHarnessOptions = {}): 
   }));
 
   try {
+    if (options.savedWorkspace) await fs.copyFile(options.savedWorkspace, dataPath);
     await listen(server);
   } catch (error) {
     await fs.rm(temporaryDirectory, { recursive: true, force: true });

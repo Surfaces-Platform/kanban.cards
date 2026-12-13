@@ -30,7 +30,7 @@ final class WorkspaceCreationTests: XCTestCase {
         let app = launch()
         app.staticTexts["iPhone app"].firstMatch.tap()
         app.staticTexts["Review the iPhone app"].firstMatch.tap()
-        replace(app.textFields["card-title"], with: "Retained draft across Workspaces")
+        DocumentEditorActions.replaceSource("# Retained draft across Workspaces", in: app)
         app.buttons["Close"].tap()
         app.navigationBars.buttons.element(boundBy: 0).tap()
 
@@ -51,7 +51,7 @@ final class WorkspaceCreationTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["iPhone app"].firstMatch.waitForExistence(timeout: 5))
         app.staticTexts["iPhone app"].firstMatch.tap()
         app.staticTexts["Review the iPhone app"].firstMatch.tap()
-        assertValue(app.textFields["card-title"], equals: "Retained draft across Workspaces")
+        DocumentEditorActions.assertTitle("Retained draft across Workspaces", in: app)
         attach(app, named: "Existing Card draft preserved after switching Workspaces")
     }
 

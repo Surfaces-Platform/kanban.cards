@@ -3,7 +3,15 @@ import SwiftUI
 
 @main
 struct KanbanCardsApp: App {
-    @State private var model = AppModel()
+    @State private var model = initialModel()
+
+    private static func initialModel() -> AppModel {
+        #if DEBUG
+        // A hosted unit-test window must never restore the user's Keychain session.
+        if NSClassFromString("XCTestCase") != nil { return AppModel(demo: true) }
+        #endif
+        return AppModel()
+    }
     @NSApplicationDelegateAdaptor(DraftRecoveryApplicationDelegate.self) private var recoveryDelegate
 
     init() {
@@ -83,9 +91,14 @@ struct KanbanCommands: Commands {
                 .disabled(projectActions?.canArchive != true)
         }
         CommandMenu("Card") {
+            Button(cardActions?.sourceMode == true ? "Show Document" : "Edit Markdown Source") {
+                cardActions?.toggleSource()
+            }.disabled(cardActions?.canChangeSourceMode != true)
             Button("Add Comment") { cardActions?.comment() }
                 .keyboardShortcut("m", modifiers: [.command, .shift])
                 .disabled(cardActions?.canEdit != true)
+            Button(cardActions?.blocked == true ? "Unblock" : "Block") { cardActions?.toggleBlocked() }
+                .disabled(cardActions?.canToggleBlocked != true)
             Button("Move Card…") { cardActions?.move() }.disabled(cardActions?.canEdit != true)
             Button("Activity…") { cardActions?.activity() }.disabled(cardActions?.canShowActivity != true)
             Button(cardActions?.archived == true ? "Restore Card…" : "Archive Card…") { cardActions?.archive() }

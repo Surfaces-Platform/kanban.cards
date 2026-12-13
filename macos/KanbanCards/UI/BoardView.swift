@@ -9,6 +9,7 @@ struct BoardView: View {
     @State private var projectID: String?
     @State private var creatingProject = false
     @State private var creatingWorkspace = false
+    @State private var showingTeamBoards = false
     @State private var showingWorkspaceActivity = false
     @State private var newProjectPresentation = UUID()
     @State private var openedExamples = false
@@ -17,7 +18,7 @@ struct BoardView: View {
     @State private var cardInteractionLocked = false
 
     private var workspace: Workspace? { model.workspaces.first { $0.id == workspaceID } }
-    private var hasNavigationSheet: Bool { creatingProject || creatingWorkspace || showingWorkspaceActivity }
+    private var hasNavigationSheet: Bool { creatingProject || creatingWorkspace || showingWorkspaceActivity || showingTeamBoards }
     private var canCreateWorkspace: Bool { model.canCreateWorkspace && !hasNavigationSheet && !cardInteractionLocked && !refreshing }
     private var minimumWidth: CGFloat {
         let mode = CardInteractionMode.current
@@ -76,10 +77,10 @@ struct BoardView: View {
         .task { await model.restore(); selectWorkspace() }
         .onChange(of: model.workspaces) { _, _ in selectWorkspace() }
         .onChange(of: model.signedIn) { _, signedIn in
-            if !signedIn { workspaceID = nil; projectID = nil; creatingProject = false; creatingWorkspace = false; showingWorkspaceActivity = false }
+            if !signedIn { workspaceID = nil; projectID = nil; creatingProject = false; creatingWorkspace = false; showingWorkspaceActivity = false; showingTeamBoards = false }
         }
-        .onChange(of: model.sessionID) { _, _ in creatingWorkspace = false; creatingProject = false; showingWorkspaceActivity = false }
-        .onChange(of: workspaceID) { _, _ in projectID = nil; showingWorkspaceActivity = false }
+        .onChange(of: model.sessionID) { _, _ in creatingWorkspace = false; creatingProject = false; showingWorkspaceActivity = false; showingTeamBoards = false }
+        .onChange(of: workspaceID) { _, _ in projectID = nil; showingWorkspaceActivity = false; showingTeamBoards = false }
         .task(id: workspaceID) { await loadProjects() }
         .sheet(isPresented: $creatingProject) {
             if let workspace, model.signedIn {
@@ -92,6 +93,23 @@ struct BoardView: View {
                 projectID = nil
                 navigationError = nil
             }.environment(model)
+        }
+        .sheet(isPresented: $showingTeamBoards) {
+            if let workspace, model.signedIn {
+                NavigationStack {
+                    TeamBoardsView(workspace: workspace, team: nil) { projectID, cardID in
+                        TeamCardDestination(identity: CardWindowID(ownerID: model.ownerID, workspaceID: workspace.id,
+                                                                   projectID: projectID, cardID: cardID))
+                    }
+                }
+                .safeAreaInset(edge: .bottom, alignment: .trailing) {
+                    Button("Done") { showingTeamBoards = false }
+                        .keyboardShortcut(.cancelAction)
+                        .padding()
+                }
+                .frame(minWidth: 540, minHeight: 440)
+                .environment(model)
+            }
         }
         .sheet(isPresented: $showingWorkspaceActivity) {
             if let workspace, model.signedIn {
@@ -148,6 +166,9 @@ struct BoardView: View {
                 }
                 if model.loadingWorkspaces { ProgressView("Loading Workspaces") }
                 if workspace != nil {
+                    Button("Team boards", systemImage: "rectangle.3.group") { showingTeamBoards = true }
+                        .accessibilityIdentifier("board.team-boards")
+                        .disabled(hasNavigationSheet)
                     Button("Workspace Activity", systemImage: "clock") { showingWorkspaceActivity = true }
                         .accessibilityIdentifier("board.workspace-activity")
                         .disabled(hasNavigationSheet)
@@ -502,7 +523,7 @@ struct ProjectBoard: View {
                                 Text(card.title).font(.headline)
                                 Text([card.nextActor?.label ?? "Unassigned", card.priority.map { "\($0.rawValue) priority" } ?? "Unset priority"].joined(separator: " · "))
                                     .font(.caption).foregroundStyle(.secondary)
-                                if !card.blockedReason.isEmpty { Text("Blocked").font(.caption) }
+                                if card.isBlocked { Text("Blocked").font(.caption) }
                                 if card.archivedAt != nil { Label("Archived", systemImage: "archivebox").font(.caption) }
                             }.padding(.vertical, 6).padding(.horizontal).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                         }
@@ -809,7 +830,7 @@ private struct BoardColumn: View {
                                 Text(card.nextAction.isEmpty ? "No next action yet" : card.nextAction)
                                     .font(.callout).foregroundStyle(.secondary).lineLimit(2)
                             }
-                            if !card.blockedReason.isEmpty { Label("Blocked: \(card.blockedReason)", systemImage: "exclamationmark.circle").font(.caption).lineLimit(2) }
+                            if card.isBlocked { Label(card.blockedReason.isEmpty || card.blockedReason == "Blocked" ? "Blocked" : "Blocked: \(card.blockedReason)", systemImage: "exclamationmark.circle").font(.caption).lineLimit(2) }
                             if card.archivedAt != nil { Label("Archived", systemImage: "archivebox").font(.caption) }
                         }
                         .padding(.vertical, 8)

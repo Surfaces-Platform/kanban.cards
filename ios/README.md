@@ -12,11 +12,11 @@ Every application screen must use standard Apple components with system appearan
 
 ## Create Projects and Cards
 
-New Project and New Card open empty forms. Earlier drafts stay available through **Saved drafts** without blocking new work. New Card starts with Title, Description, and Column; **More details** contains assignment, priority, next action, and blocker.
+New Card opens one editable Markdown document. Its first heading is the title. Use the card menu to edit the exact Markdown source, including team and handoff metadata. The starting column is a separate choice. Earlier drafts are available through **Saved drafts**.
 
 Typing saves a separate draft on this iPhone. Cancel closes an untouched form immediately. After typing, Cancel offers **Keep Draft**, **Discard Draft**, and **Continue Editing**. Swiping down keeps a successfully saved draft. A failed local save stays visible with a retry and text export.
 
-Open **Saved drafts** to preview earlier work, including a Card's Column, next actor, priority, next action, and blocker. **Continue Draft** resumes a draft saved for the current Workspace. If an earlier create request has no confirmed result, **Check Save** retries that same request. Creating and checking show a progress indicator while the request runs. A draft whose original Workspace is unknown offers **Copy to New Card** or **Copy to New Project**; this copies the displayed contents and keeps the original. Unreadable older records remain available to export, and neither case disables the fresh form. Field names stay visible after typing, and opening another draft clears the previous draft's error.
+Open **Saved drafts** to preview earlier work, including a Card's Column, next actor, priority, next action, and blocker. **Continue Draft** resumes a draft saved for the current Workspace. If an earlier create request has no confirmed result, **Check Save** retries that same request. Creating and checking show a progress indicator while the request runs. A draft whose original Workspace is unknown offers **Copy to New Card** or **Copy to New Project**; this copies the displayed contents and keeps the original. Unreadable older records remain available to export, and neither case disables the fresh form. Opening another draft clears the previous draft's error.
 
 If the current form already contains work, the recovery action becomes **Keep Current and Copy Draft** or **Keep Current and Open Draft**. It saves that work before switching. **Close** returns to the current form without switching.
 
@@ -25,6 +25,12 @@ If the current form already contains work, the recovery action becomes **Keep Cu
 Open the Workspace title menu above the Project list to switch Workspaces or choose **New Workspace…**. The native form asks for a name and address. Cancel preserves the selected Workspace; successful creation opens its empty Project list. Accounts with no Workspaces have a visible New Workspace action. Existing Card drafts remain available when switching back.
 
 Native creation uses the owner-session `POST /api/workspaces` contract. The backend change must be released before an installed client can create real Workspaces. Demo mode keeps creation in memory for isolated simulator testing.
+
+## Document cards and team boards
+
+On an existing card, **Save** commits document edits. Move, Block, Unblock, Archive and Restore use separate commands. A rejected move shows the contract finding. Edit the indicated source, save the correction, and choose the destination again.
+
+From the Workspace’s Projects list, open **Team boards** and select the exact team from the Markdown header. Cards appear under their home projects and columns. Open a card there to use its usual editor and local draft. Going back refreshes the team board.
 
 ## Read Workspace Activity
 

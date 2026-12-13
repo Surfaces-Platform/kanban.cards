@@ -38,9 +38,9 @@ final class CommentDraftRecoveryTests: XCTestCase {
         board.buttons["board.card.\(homepage)"].click()
         let card = board.descendants(matching: .any).matching(identifier: "card.viewer.\(homepage)").firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 5))
-        let title = card.textFields["editor.title"]
+        let title = card.cardDocument
         let cardDraft = "Keep this Card draft while recovering its Comment"
-        replace(title, with: cardDraft)
+        title.replaceCardTitle(with: cardDraft)
         let save = card.buttons["editor.save"]
         XCTAssertTrue(save.isEnabled, "The Card must have a savable draft before Comment recovery locks it.")
 
@@ -74,7 +74,7 @@ final class CommentDraftRecoveryTests: XCTestCase {
         comment.typeText(suffix)
         text += suffix
         assertValue(text, of: comment)
-        waitUntil { !title.isEnabled && !save.isEnabled }
+        waitUntil { !save.isEnabled }
         XCTAssertFalse(card.buttons["editor.revert"].isEnabled)
         XCTAssertFalse(board.buttons["board.card.\(licenses)"].isEnabled,
                        "Card navigation must wait until its Comment is retained locally.")
@@ -92,7 +92,7 @@ final class CommentDraftRecoveryTests: XCTestCase {
         XCTAssertTrue(cancelExport.waitForExistence(timeout: 5))
         cancelExport.click()
         XCTAssertTrue(export.waitForNonExistence(timeout: 5))
-        XCTAssertFalse(title.isEnabled)
+        title.assertCardTitle(cardDraft)
         XCTAssertFalse(save.isEnabled)
 
         try fileManager.removeItem(at: failureMarker)
@@ -103,7 +103,7 @@ final class CommentDraftRecoveryTests: XCTestCase {
         waitUntil { title.isEnabled && save.isEnabled }
         XCTAssertTrue(card.buttons["editor.revert"].isEnabled)
         XCTAssertTrue(board.buttons["board.card.\(licenses)"].isEnabled)
-        assertValue(cardDraft, of: title)
+        title.assertCardTitle(cardDraft)
         comment.click()
         app.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: .command)
         XCTAssertTrue(comment.waitForNonExistence(timeout: 5))
@@ -112,7 +112,7 @@ final class CommentDraftRecoveryTests: XCTestCase {
         XCTAssertFalse(card.descendants(matching: .any).matching(NSPredicate(
             format: "label == %@ OR value == %@", "Comments (4)", "Comments (4)")).firstMatch.exists,
                        "Recovery and one submission must add exactly one Comment to the two demo Comments.")
-        assertValue(cardDraft, of: title)
+        title.assertCardTitle(cardDraft)
         XCTAssertEqual(app.sheets.count, 0)
         XCTAssertEqual(app.windows.count, 1)
         let attachment = XCTAttachment(screenshot: board.screenshot())

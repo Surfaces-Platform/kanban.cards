@@ -27,6 +27,7 @@ final class CardEditingSession {
     private(set) var unavailable = false
     private(set) var legacyNeedsScope = false
     var message: String?
+    private(set) var findings: [NativeCardDocumentFinding] = []
     private var loaded = false
     private var changing = false
 
@@ -44,7 +45,7 @@ final class CardEditingSession {
     var readOnly: Bool { projectReadOnly || loadFailed || legacyNeedsScope || unavailable || latest.archivedAt != nil || !authorized }
     var unresolvedOperation: Bool { pending.submitted != nil || pending.move != nil }
     var dirty: Bool { !pending.draft.matchesEditableFields(of: CardDraft(card: latest)) || conflicts.contains(.placement) }
-    var recoveryText: String { "Title: \(pending.draft.title)\n\nDescription:\n\(pending.draft.body)\n\nNext actor: \(pending.draft.nextActor?.rawValue ?? "unassigned")\nNext action: \(pending.draft.nextAction)\nPriority: \(pending.draft.priority?.rawValue ?? "unset")\nBlocker: \(pending.draft.blockedReason)\nColumn: \(pending.draft.columnId)\n" }
+    var recoveryText: String { pending.draft.canonicalSource }
 
     var retainedRecordText: String? { authorized ? unreadRecordText : nil }
 
@@ -68,7 +69,7 @@ final class CardEditingSession {
             if let saved {
                 if saved.baseline == nil, saved.draft.version != latest.version {
                     // No original baseline: never guess which differing fields were local.
-                    conflicts = Set(CardDraftField.allCases.filter { !saved.draft.matches(CardDraft(card: latest), field: $0) })
+                    conflicts = Set((saved.draft.editableFields + [.placement]).filter { !saved.draft.matches(CardDraft(card: latest), field: $0) })
                 }
                 conflicts.formUnion(saved.unresolvedFields ?? [])
             }
@@ -146,7 +147,10 @@ final class CardEditingSession {
         guard !loadFailed, !legacyNeedsScope else { return }
         changing = true
         let result = pending.draft.reconcile(base: baseline, latest: card)
-        let stillUnresolved = conflicts.filter { !result.draft.matches(CardDraft(card: card), field: $0) }
+        let stillUnresolved = conflicts.filter { field in
+            if field == .document { return result.draft.savedDocumentChoice != nil }
+            return !result.draft.matches(CardDraft(card: card), field: field)
+        }
         pending.draft = result.draft
         conflicts = result.conflicts.union(stillUnresolved)
         baseline = card
@@ -164,6 +168,7 @@ final class CardEditingSession {
     func resolve(_ field: CardDraftField, useSaved: Bool) {
         guard authorized, !loadFailed, !busy, !unresolvedOperation, !legacyNeedsScope else { return }
         if useSaved { pending.draft.adopt(CardDraft(card: latest), field: field) }
+        if field == .document { pending.draft.savedDocumentChoice = nil }
         if field == .placement && !useSaved { return } // separate Move is the only alternative.
         conflicts.remove(field)
         persist()
@@ -196,7 +201,10 @@ final class CardEditingSession {
             receive(try await currentCard())
             guard !readOnly, conflicts.isEmpty else { message = "Resolve the named fields before saving."; return }
             guard dirty else { message = "The displayed fields already match saved data."; return }
-            guard !pending.draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { message = "Enter a title."; return }
+            if pending.draft.document == nil && pending.draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                message = "Enter a title."; return
+            }
+            findings = []
             pending.submitted = pending.draft
             pending.submissionBase = latest
             persist()
@@ -231,6 +239,7 @@ final class CardEditingSession {
     func move(to columnID: String) async {
         guard authorized, !busy, !readOnly, !unresolvedOperation else { return }
         busy = true; defer { busy = false }
+        findings = []
         do {
             receive(try await currentCard())
             guard !readOnly, let project = model.loadedProjects[projectID], project.columns.contains(where: { $0.id == columnID }) else { return }
@@ -250,7 +259,44 @@ final class CardEditingSession {
             if (error as? APIError)?.isUnauthorized == true { model.handle(error); return }
             guard authorized else { return }
             if let apiError = error as? APIError, let status = apiError.statusCode, status < 500, !apiError.isAmbiguousMutation { pending.move = nil }
-            handle(error); persist()
+            handle(error)
+            if !findings.isEmpty { message = "Edit and save the document, then choose Move again." }
+            persist()
+        }
+    }
+
+    enum StateChange {
+        case blocked(Bool)
+        case archived(Bool)
+    }
+
+    func changeState(_ change: StateChange) async {
+        guard authorized, !projectReadOnly, !unavailable, !loadFailed, !legacyNeedsScope,
+              !busy, !unresolvedOperation, pending.confirmed == nil else { return }
+        busy = true; defer { busy = false }
+        let generation = model.api.sessionGeneration
+        do {
+            let saved: Card?
+            let confirmation: String
+            switch change {
+            case .blocked(let blocked):
+                guard latest.archivedAt == nil else { return }
+                saved = try await model.setBlocked(blocked, card: latest, projectID: projectID, in: workspace)
+                confirmation = blocked ? "Card blocked." : "Card unblocked."
+            case .archived(let archived):
+                try await model.archive(latest, projectID: projectID, in: workspace, archived: archived)
+                saved = model.loadedProjects[projectID]?.cards.first { $0.id == cardID }
+                confirmation = archived ? "Card archived." : "Card restored."
+            }
+            guard authorized, generation == model.api.sessionGeneration else { return }
+            if let saved { receive(saved) }
+            message = confirmation
+        } catch {
+            guard authorized, generation == model.api.sessionGeneration else { return }
+            if model.isConflict(error) || (error as? APIError)?.isAmbiguousMutation == true {
+                do { receive(try await currentCard()) } catch { handle(error); return }
+                message = "The saved state was refreshed. Review it before choosing a state again."
+            } else { handle(error) }
         }
     }
 
@@ -258,7 +304,7 @@ final class CardEditingSession {
         do {
             let saved = try await currentCard()
             if let submitted = pending.submitted {
-                if submitted.matchesEditableFields(of: CardDraft(card: saved)) {
+                if submitted.matchesSubmittedText(on: saved) {
                     pending.submitted = nil; pending.submissionBase = nil
                     baseline = saved; latest = saved; pending.draft = CardDraft(card: saved); conflicts = []
                     pending.confirmed = ConfirmedDraftReceipt(confirmedAt: ServerTimestamp.string(), evidence: "observed-saved-state")
@@ -307,7 +353,7 @@ final class CardEditingSession {
         if (error as? APIError)?.isUnauthorized == true { model.handle(error); return }
         guard authorized else { return }
         if [403, 404].contains((error as? APIError)?.statusCode ?? 0) { missing() }
-        else { message = error.localizedDescription }
+        else { findings = (error as? APIError)?.findings ?? []; message = error.localizedDescription }
     }
 }
 
