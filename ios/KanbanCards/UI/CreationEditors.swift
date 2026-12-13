@@ -172,6 +172,10 @@ struct NewCardEditor: View {
                 }
                 return value
             },
+            sourceAction: (sourceMode ? "Show Document" : "Edit Markdown source", {
+                focusLine = nil
+                sourceMode.toggle()
+            }),
             repair: { finding in
                 focusLine = finding.line
                 sourceMode = true
@@ -190,20 +194,16 @@ struct NewCardEditor: View {
             Section {
                 NativeCardDocumentEditor(document: Binding(
                     get: { pending.wrappedValue.draft.canonicalSource },
-                    set: { pending.wrappedValue.draft.setDocument($0) }
+                    set: { source in
+                        pending.wrappedValue.draft.setDocument(source)
+                        focusLine = nil
+                    }
                 ), sourceMode: sourceMode, focusLine: focusLine)
+                .id("card.document-editor")
             }
             Section {
                 Picker("Column", selection: pending.draft.columnId) {
                     ForEach(columns) { Text($0.name).tag($0.id) }
-                }
-            }
-            .toolbar {
-                ToolbarItem(placement: .secondaryAction) {
-                    Button(sourceMode ? "Show Document" : "Edit Markdown source") {
-                        focusLine = nil
-                        sourceMode.toggle()
-                    }
                 }
             }
         }
@@ -253,6 +253,7 @@ private struct CreationEditor<Payload: CreationPayload, Fields: View>: View {
     let resourceKey: String
     var readOnly = false
     var normalize: (Payload) -> Payload
+    let sourceAction: (title: String, perform: () -> Void)?
     let repair: ((NativeCardDocumentFinding) -> Void)?
     let previewDetails: (Payload) -> [CreationPreviewDetail]
     let save: @MainActor (Payload) async throws -> Void
@@ -278,6 +279,7 @@ private struct CreationEditor<Payload: CreationPayload, Fields: View>: View {
     init(
         workspace: Workspace, projectID: String, resourceKey: String, initial: Payload,
         readOnly: Bool = false, normalize: @escaping (Payload) -> Payload = { $0 },
+        sourceAction: (title: String, perform: () -> Void)? = nil,
         repair: ((NativeCardDocumentFinding) -> Void)? = nil,
         previewDetails: @escaping (Payload) -> [CreationPreviewDetail] = { _ in [] },
         save: @escaping @MainActor (Payload) async throws -> Void,
@@ -288,6 +290,7 @@ private struct CreationEditor<Payload: CreationPayload, Fields: View>: View {
         self.resourceKey = resourceKey
         self.readOnly = readOnly
         self.normalize = normalize
+        self.sourceAction = sourceAction
         self.repair = repair
         self.previewDetails = previewDetails
         self.save = save
@@ -320,6 +323,10 @@ private struct CreationEditor<Payload: CreationPayload, Fields: View>: View {
     }
 
     private var editorContent: some View {
+        ScrollViewReader { scroll in creationForm(scroll) }
+    }
+
+    private func creationForm(_ scroll: ScrollViewProxy) -> some View {
         Form {
             if saving {
                 Section {
@@ -346,10 +353,13 @@ private struct CreationEditor<Payload: CreationPayload, Fields: View>: View {
                 !loaded || saving || pending.requestWasSent || pending.saveWasConfirmed || readOnly)
             if let errorMessage {
                 Section {
-                    Text(errorMessage)
+                    Text(errorMessage).id("creation.findings")
                     if let repair {
                         ForEach(Array(findings.enumerated()), id: \.offset) { _, finding in
-                            Button("\(finding.message)  ·  Line \(finding.line)") { repair(finding) }
+                            Button("\(finding.message)  ·  Line \(finding.line)") {
+                                scroll.scrollTo("card.document-editor", anchor: .top)
+                                repair(finding)
+                            }
                         }
                     }
                     if persistenceFailed {
@@ -382,8 +392,17 @@ private struct CreationEditor<Payload: CreationPayload, Fields: View>: View {
                 }
             }
         }
+        .onChange(of: findings) { _, next in
+            if !next.isEmpty { scroll.scrollTo("creation.findings", anchor: .top) }
+        }
+        .scrollDismissesKeyboard(.interactively)
         .navigationTitle("New \(Payload.itemName)")
         .toolbar {
+            if let sourceAction {
+                ToolbarItem(placement: .secondaryAction) {
+                    Button(sourceAction.title, action: sourceAction.perform)
+                }
+            }
             ToolbarItem(placement: .cancellationAction) {
                 Button("Cancel") {
                     if hasWork {

@@ -92,7 +92,6 @@ export async function assertChromiumInstalled(): Promise<void> {
 export async function startBrowserHarness(options: BrowserHarnessOptions = {}): Promise<BrowserHarness> {
   const temporaryDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "kanban-context-dock-browser-"));
   const dataPath = path.join(temporaryDirectory, "workspace.json");
-  if (options.savedWorkspace) await fs.copyFile(options.savedWorkspace, dataPath);
   const repositoryRoot = path.resolve(__dirname, "../../..");
   const server = createServer(createApp({
     apiToken: OWNER_KEY,
@@ -105,6 +104,7 @@ export async function startBrowserHarness(options: BrowserHarnessOptions = {}): 
   }));
 
   try {
+    if (options.savedWorkspace) await fs.copyFile(options.savedWorkspace, dataPath);
     await listen(server);
   } catch (error) {
     await fs.rm(temporaryDirectory, { recursive: true, force: true });

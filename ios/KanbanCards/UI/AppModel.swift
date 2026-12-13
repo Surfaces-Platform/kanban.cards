@@ -70,11 +70,13 @@ final class AppModel {
                 var archivedCard = card
                 archivedCard.id = "demo-archived-card"
                 archivedCard.title = "Archived sample Card"
+                archivedCard.document = NativeCardDocumentCodec.updating(CardDraft(card: card).canonicalSource, changes: ["title": archivedCard.title])
                 archivedCard.archivedAt = timestamp
                 archivedCard.comments = [Comment(id: "demo-archived-comment", body: "Archived sample Comment", author: "Demo owner", createdAt: timestamp)]
                 var readOnlyCard = card
                 readOnlyCard.id = "demo-readonly-card"
                 readOnlyCard.title = "Read-only sample Card"
+                readOnlyCard.document = NativeCardDocumentCodec.updating(CardDraft(card: card).canonicalSource, changes: ["title": readOnlyCard.title])
                 readOnlyCard.comments = [Comment(id: "demo-readonly-comment", body: "Read-only sample Comment", author: "Demo owner", createdAt: timestamp)]
                 var archivedProject = project
                 archivedProject.id = "demo-archived-project"

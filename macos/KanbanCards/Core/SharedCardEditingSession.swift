@@ -2,6 +2,15 @@ import Foundation
 import Observation
 import SwiftUI
 
+extension CardDraft {
+    var documentTitleIsMissing: Bool {
+        guard title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        // A malformed source can have no projection yet. Submit it for a precise server finding.
+        if let document, NativeCardDocumentCodec.values(document) == nil { return false }
+        return true
+    }
+}
+
 struct CardDraftActions {
     var canSave: Bool
     var canRevert: Bool
@@ -117,7 +126,8 @@ final class SharedCardEditingSession {
     }
     var isDirty: Bool {
         guard let savedCard else { return false }
-        return CardDraftField.allCases.contains { !pending.draft.matches(CardDraft(card: savedCard), field: $0) }
+        let saved = CardDraft(card: savedCard)
+        return !pending.draft.matchesEditableFields(of: saved) || !pending.draft.matches(saved, field: .placement)
     }
     var interactionLocked: Bool {
         saving || reviewingConflict || persistenceFailed || (pending.confirmed != nil && !receiptPersisted)
@@ -150,7 +160,7 @@ final class SharedCardEditingSession {
         sessionIsCurrent && !saving && !reviewingConflict && !draftLoadFailed
             && (pendingMove != nil || pending.confirmed != nil || pending.submitted != nil || (!isReadOnly && alternatives.isEmpty
                 && conflicts.isEmpty && pending.requiresConflictReview != true && (isDirty || pending.submitted != nil)
-                && !pending.draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && !pending.draft.documentTitleIsMissing
                 && columns.contains { $0.id == pending.draft.columnId }))
     }
     var canRevert: Bool {
@@ -404,6 +414,7 @@ final class SharedCardEditingSession {
             if isDocument { pending.draft = pending.draft.reconcile(base: current, latest: current).draft }
             let fields: [CardDraftField] = isDocument ? [.document, .placement] : CardDraftField.allCases.filter { $0 != .document }
             conflicts = Set(fields.filter { !pending.draft.matches(CardDraft(card: current), field: $0) })
+            if conflicts.contains(.document) { pending.draft.savedDocumentChoice = CardDraft(card: current).canonicalSource }
             pending.draft.version = current.version
             pending.draft.archivedAt = current.archivedAt
             pending.draft.externalKey = current.externalKey

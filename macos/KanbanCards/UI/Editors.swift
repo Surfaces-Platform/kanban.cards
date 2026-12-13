@@ -141,7 +141,7 @@ private struct NewCardEditor: View {
     private var submissionDisabled: Bool {
         !sessionIsCurrent || saving || reviewingConflict || draftLoadFailed || legacyDraft != nil
             || (pending.confirmed == nil && (isReadOnly || pending.requiresConflictReview == true
-                || pending.draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || pending.draft.documentTitleIsMissing
                 || !columns.contains(where: { $0.id == pending.draft.columnId })))
     }
 
@@ -296,7 +296,7 @@ private struct NewCardEditor: View {
                 Section("Review saved changes") {
                     Text("This Card changed after your draft began. Your draft is above; the saved values are below. Keeping your draft means the next save replaces every editable field, including fields you did not change locally.")
                     if let latest {
-                        Text("Different fields: \(CardDraftComparison.differingFields(pending.draft, from: latest).joined(separator: ", ")).")
+                        Text(pending.draft.matchesEditableFields(of: CardDraft(card: latest)) ? "The saved document matches this draft." : "The saved document differs from this draft.")
                         SavedCardValues(card: latest, columns: columns)
                         Button("Keep My Draft for Next Save") {
                             guard sessionIsCurrent else { return }
@@ -349,7 +349,7 @@ private struct NewCardEditor: View {
     }
 
     private var validationMessage: String? {
-        if pending.draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Enter a title on the first line." }
+        if pending.draft.documentTitleIsMissing { return "Enter a title on the first line." }
         if columns.isEmpty { return "This Project has no available Columns. Refresh the Project before creating or moving a Card." }
         if !columns.contains(where: { $0.id == pending.draft.columnId }) {
             return "The Column in this draft is unavailable. Choose an available Column before saving."
@@ -1089,31 +1089,14 @@ struct SavedCardValues: View {
     let card: Card
     let columns: [Column]
     var body: some View {
-        LabeledContent("Title", value: card.title)
+        Text(verbatim: CardDraft(card: card).canonicalSource)
+            .font(.body.monospaced()).textSelection(.enabled)
+            .accessibilityLabel("Latest saved Markdown")
         LabeledContent("Column", value: columns.first { $0.id == card.columnId }?.name ?? "Unavailable")
-        LabeledContent("Next actor", value: card.nextActor?.label ?? "Unassigned")
-        LabeledContent("Priority", value: card.priority?.rawValue ?? "Unset")
-        LabeledContent("Next action", value: card.nextAction.isEmpty ? "No next action yet" : card.nextAction)
-        LabeledContent("Blocker", value: card.blockedReason.isEmpty ? "None" : card.blockedReason)
-        Text(verbatim: card.body).textSelection(.enabled).accessibilityLabel("Latest saved description")
         LabeledContent("Version", value: String(card.version))
     }
 }
 
-
-enum CardDraftComparison {
-    static func differingFields(_ draft: CardDraft, from card: Card) -> [String] {
-        var fields: [String] = []
-        if draft.title != card.title { fields.append("Title") }
-        if draft.body != card.body { fields.append("Description") }
-        if draft.columnId != card.columnId { fields.append("Column") }
-        if draft.nextActor != card.nextActor { fields.append("Next actor") }
-        if draft.priority != card.priority { fields.append("Priority") }
-        if draft.nextAction != card.nextAction { fields.append("Next action") }
-        if draft.blockedReason != card.blockedReason { fields.append("Blocker") }
-        return fields.isEmpty ? ["None"] : fields
-    }
-}
 
 enum ProjectDraftComparison {
     static func differingFields(_ draft: ProjectDraft, from project: Project) -> [String] {

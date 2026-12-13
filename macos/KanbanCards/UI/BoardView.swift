@@ -101,11 +101,11 @@ struct BoardView: View {
                         TeamCardDestination(identity: CardWindowID(ownerID: model.ownerID, workspaceID: workspace.id,
                                                                    projectID: projectID, cardID: cardID))
                     }
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Done") { showingTeamBoards = false }
-                        }
-                    }
+                }
+                .safeAreaInset(edge: .bottom, alignment: .trailing) {
+                    Button("Done") { showingTeamBoards = false }
+                        .keyboardShortcut(.cancelAction)
+                        .padding()
                 }
                 .frame(minWidth: 540, minHeight: 440)
                 .environment(model)

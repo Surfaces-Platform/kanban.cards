@@ -495,7 +495,12 @@ final class CreationFlowTests: XCTestCase {
         if kind == .card {
             let doc = DocumentEditorActions.document(app)
             doc.coordinate(withNormalizedOffset: CGVector(dx: 0.10, dy: 0.035)).tap()
-            doc.typeText(title + "\n" + body)
+            let content = title + "\n" + body
+            if pacedTyping {
+                for character in content { doc.typeText(String(character)) }
+            } else {
+                doc.typeText(content)
+            }
             DocumentEditorActions.assertTitle(title, in: app)
             DocumentEditorActions.assertBody(body, in: app)
         } else {
@@ -538,7 +543,7 @@ final class CreationFlowTests: XCTestCase {
 
     private func openRecovery(in app: XCUIApplication) {
         let saved = app.buttons["creation.saved-drafts"]
-        XCTAssertTrue(saved.waitForExistence(timeout: 5), app.debugDescription)
+        reveal(saved, in: app)
         saved.tap()
         XCTAssertTrue(
             app.navigationBars["Saved drafts"].waitForExistence(timeout: 5), app.debugDescription)

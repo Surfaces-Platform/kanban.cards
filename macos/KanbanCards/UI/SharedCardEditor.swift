@@ -209,6 +209,10 @@ struct SharedCardEditorView: View {
             if session.isReadOnly {
                 Section { Text("This Card or its Project is unavailable, archived, or read-only. Your local draft is retained.") }
             }
+            if session.isDirty && session.pending.draft.documentTitleIsMissing {
+                Text("Enter a title on the first line.").font(.caption)
+                    .accessibilityIdentifier("editor.validation")
+            }
             if !session.findings.isEmpty {
                 Section("Check the document") {
                     ForEach(session.findings, id: \.ruleId) { finding in

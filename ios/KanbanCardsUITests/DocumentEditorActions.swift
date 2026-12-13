@@ -7,7 +7,9 @@ enum DocumentEditorActions {
     static func action(_ title: String, in app: XCUIApplication) {
         let action = app.buttons[title].firstMatch
         if !action.exists || !action.isHittable {
-            let more = app.navigationBars.buttons["OverflowBarButtonItem"].firstMatch
+            let more = app.navigationBars.buttons.matching(
+                NSPredicate(format: "identifier == %@ OR label IN %@", "OverflowBarButtonItem", ["More", "More Actions"])
+            ).firstMatch
             XCTAssertTrue(more.waitForExistence(timeout: 5), app.debugDescription)
             more.tap()
         }
@@ -42,10 +44,17 @@ enum DocumentEditorActions {
         let field = showSource(in: app)
         field.tap()
         field.press(forDuration: 1.1)
-        let select = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Select All")).firstMatch
-        XCTAssertTrue(select.waitForExistence(timeout: 5), app.debugDescription)
+        let candidates = [app.menuItems["Select All"].firstMatch, app.buttons["Select All"].firstMatch,
+                          app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Select All")).firstMatch]
+        guard let select = candidates.first(where: { $0.waitForExistence(timeout: 2) && $0.isHittable }) else {
+            XCTFail("Select All was unavailable in the Markdown source. " + app.debugDescription)
+            return
+        }
         select.tap()
-        field.typeText(text.isEmpty ? XCUIKeyboardKey.delete.rawValue : text)
+        field.typeText(XCUIKeyboardKey.delete.rawValue)
+        let empty = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@ OR value == nil", ""), object: field)
+        XCTAssertEqual(XCTWaiter.wait(for: [empty], timeout: 5), .completed)
+        if !text.isEmpty { field.typeText(text) }
         let exact = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", text), object: field)
         XCTAssertEqual(XCTWaiter.wait(for: [exact], timeout: 8), .completed)
         action("Show Document", in: app)

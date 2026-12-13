@@ -48,13 +48,7 @@ final class NativeWorkflowTests: XCTestCase {
         openCard(app)
         DocumentEditorActions.assertTitle("Keep this unsaved draft", in: app)
         attach(app, named: "SI-003 recovered local draft after relaunch")
-        // secondaryAction is in the standard navigation-bar More menu.
-        let more = app.navigationBars.buttons["OverflowBarButtonItem"]
-        XCTAssertTrue(more.waitForExistence(timeout: 5), app.debugDescription)
-        more.tap()
-        let revert = app.buttons["Revert"]
-        XCTAssertTrue(revert.waitForExistence(timeout: 5), app.debugDescription)
-        revert.tap()
+        DocumentEditorActions.action("Revert", in: app)
         app.buttons["Revert local edits"].tap()
         // Revert reads current saved state asynchronously before replacing local
         // values. Await the visible result instead of racing that read.
@@ -91,6 +85,11 @@ final class NativeWorkflowTests: XCTestCase {
     func testCommentAndArchiveRestorePreserveExistingWorkflow() throws {
         let app = launch()
         openCard(app)
+        DocumentEditorActions.action("Block", in: app)
+        let blocked = app.descendants(matching: .any).matching(identifier: "card.blocked").firstMatch
+        XCTAssertTrue(blocked.waitForExistence(timeout: 5))
+        DocumentEditorActions.action("Unblock", in: app)
+        XCTAssertTrue(blocked.waitForNonExistence(timeout: 5))
         reveal(app.buttons["Comments (0)"], in: app)
         app.buttons["Comments (0)"].tap()
         app.buttons["Add Comment"].tap()

@@ -28,13 +28,34 @@ struct NativeCardDocumentEditor: View {
     var body: some View {
         DocumentTextSurface(document: $document, sourceMode: sourceMode,
                             editable: enabled && isEditable, focusLine: focusLine)
+            #if os(iOS)
+            .containerRelativeFrame(.vertical, count: 3, span: 2, spacing: 0)
+            #endif
             .frame(minHeight: 180)
     }
 }
 
+// TextKit records changes to rendered characters. Route system Undo/Redo commands to
+// a separate history of complete Markdown so undoing a deletion also restores its marks.
+private final class DocumentUndoManager: UndoManager, @unchecked Sendable {
+    let history = UndoManager()
+
+    override init() {
+        super.init()
+        history.levelsOfUndo = 100
+        history.groupsByEvent = false
+        disableUndoRegistration()
+    }
+
+    override var canUndo: Bool { history.canUndo }
+    override var canRedo: Bool { history.canRedo }
+    override func undo() { history.undo() }
+    override func redo() { history.redo() }
+}
+
 #if os(macOS)
 private final class DocumentTextView: NSTextView {
-    private let documentUndo = UndoManager()
+    fileprivate let documentUndo = DocumentUndoManager()
     override var undoManager: UndoManager? { documentUndo }
     override func paste(_ sender: Any?) { pasteAsPlainText(sender) }
 
@@ -73,7 +94,7 @@ private final class DocumentTextView: NSTextView {
 }
 #else
 private final class DocumentTextView: UITextView {
-    private let documentUndo = UndoManager()
+    fileprivate let documentUndo = DocumentUndoManager()
     override var undoManager: UndoManager? { documentUndo }
     private var formatter: DocumentTextCoordinator? { delegate as? DocumentTextCoordinator }
     @objc private func boldSelection() { formatter?.format("strong") }
@@ -115,6 +136,7 @@ private final class DocumentTextCoordinator: NSObject {
     private var lastLine: Int?
     private var changing = false
     private var pending: (viewText: String, edit: NativeDocumentEdit, presentation: (text: NSAttributedString, raw: Bool))?
+    private var previousSelection: NSRange?
     private var lastFontSize: CGFloat?
 
     init(_ host: DocumentTextSurface) { self.host = host }
@@ -176,8 +198,9 @@ private final class DocumentTextCoordinator: NSObject {
         let newFocus = host.sourceMode && host.focusLine != nil && (modeChanged || lastLine != host.focusLine)
         let externalEdit = source.map { !$0.utf8.elementsEqual(newDocument.utf8) } ?? true
         if externalEdit || modeChanged || lastFontSize != bodySize {
-            if externalEdit || modeChanged { view.undoManager?.removeAllActions() }
+            if externalEdit || modeChanged { view.documentUndo.history.removeAllActions() }
             pending = nil
+            previousSelection = nil
             let rendered = presentation(newDocument)
             let oldRange = view.selectionRange
             source = newDocument
@@ -193,6 +216,11 @@ private final class DocumentTextCoordinator: NSObject {
         #else
         view.accessibilityIdentifier = raw ? "card.source" : "card.document"
         view.accessibilityLabel = raw ? "Markdown source" : "Card document"
+        if host.editable { view.accessibilityTraits.remove(.notEnabled) }
+        else { view.accessibilityTraits.insert(.notEnabled) }
+        view.autocapitalizationType = raw ? .none : .sentences
+        view.autocorrectionType = raw ? .no : .default
+        view.spellCheckingType = raw ? .no : .default
         #endif
         if newFocus, let line = host.focusLine {
             let string = visible as NSString
@@ -216,7 +244,7 @@ private final class DocumentTextCoordinator: NSObject {
         visible = model.text.string
         let storage = view.nativeStorage
         if view.nativeText.utf8.elementsEqual(visible.utf8) {
-            // Change styles in place so TextKit owns the insertion point, IME and ordinary typing undo.
+            // Change styles in place so TextKit owns the insertion point and marked text.
             storage.beginEditing()
             model.text.enumerateAttributes(in: NSRange(location: 0, length: model.text.length)) { attributes, range, _ in
                 storage.setAttributes(attributes, range: range)
@@ -235,6 +263,7 @@ private final class DocumentTextCoordinator: NSObject {
         guard !changing, let view, let source, host.editable else { return false }
         guard NSMaxRange(range) <= (visible as NSString).length else { return true }
         pending = nil
+        previousSelection = view.selectionRange
         if raw || view.composing { return true }
         guard let edit = NativeCardDocumentCodec.edit(source, range: range, replacement: replacement) else { return false }
         let proposed = (visible as NSString).replacingCharacters(in: range, with: replacement)
@@ -243,12 +272,9 @@ private final class DocumentTextCoordinator: NSObject {
             pending = (proposed, edit, model)
             return true
         }
-        // A structural edit can draw extra characters (e.g. the next bullet). Own that
-        // single undo step because TextKit's original literal character range differs.
-        let oldSelection = view.selectionRange
-        view.undoManager?.registerUndo(withTarget: self) { target in
-            MainActor.assumeIsolated { target.restore(source, selection: oldSelection) }
-        }
+        // A structural edit such as splitting a list also draws the next bullet.
+        registerUndo(source, selection: view.selectionRange)
+        previousSelection = nil
         publish(edit.document, in: view, model: model, selection: .init(location: edit.caret, length: 0))
         return false
     }
@@ -267,11 +293,18 @@ private final class DocumentTextCoordinator: NSObject {
 
     private func restore(_ document: String, selection: NSRange) {
         guard let view, let before = source, host.editable else { return }
-        let previousSelection = view.selectionRange
-        view.undoManager?.registerUndo(withTarget: self) { target in
-            MainActor.assumeIsolated { target.restore(before, selection: previousSelection) }
-        }
+        registerUndo(before, selection: view.selectionRange)
         publish(document, in: view, model: presentation(document), selection: selection)
+    }
+
+    private func registerUndo(_ document: String, selection: NSRange) {
+        guard let manager = view?.documentUndo.history else { return }
+        let startGroup = !manager.isUndoing && !manager.isRedoing
+        if startGroup { manager.beginUndoGrouping() }
+        defer { if startGroup { manager.endUndoGrouping() } }
+        manager.registerUndo(withTarget: self) { target in
+            MainActor.assumeIsolated { target.restore(document, selection: selection) }
+        }
     }
 
     private func publish(_ value: String, in view: DocumentTextView,
@@ -286,16 +319,20 @@ private final class DocumentTextCoordinator: NSObject {
         let text = view.nativeText
         let previous = pending
         pending = nil
+        let selectionBefore = previousSelection ?? view.selectionRange
+        previousSelection = nil
         guard !visible.utf8.elementsEqual(text.utf8) else { return }
         if raw {
+            registerUndo(source, selection: selectionBefore)
             visible = text
             self.source = text
             host.document = text
             return
         }
+        let reusable = previous.flatMap { $0.viewText.utf8.elementsEqual(text.utf8) ? $0 : nil }
         let edit: NativeDocumentEdit?
-        if let previous, previous.viewText.utf8.elementsEqual(text.utf8) {
-            edit = previous.edit
+        if let reusable {
+            edit = reusable.edit
         } else {
             // Dictation, undo, accessibility replacements and marked text may arrive
             // through TextKit without a single should-change range.
@@ -306,13 +343,13 @@ private final class DocumentTextCoordinator: NSObject {
             install(presentation(source), in: view, selection: view.selectionRange)
             return
         }
+        registerUndo(source, selection: selectionBefore)
         if view.composing {
             self.source = edit.document
             visible = text
             host.document = edit.document
         } else {
-            let model = previous?.viewText.utf8.elementsEqual(text.utf8) == true
-                ? previous!.presentation : presentation(edit.document)
+            let model = reusable?.presentation ?? presentation(edit.document)
             let selection = text.utf8.elementsEqual(model.text.string.utf8)
                 ? view.selectionRange : NSRange(location: edit.caret, length: 0)
             publish(edit.document, in: view, model: model, selection: selection)
@@ -378,6 +415,8 @@ extension DocumentTextSurface: UIViewRepresentable {
         let view = DocumentTextView()
         view.backgroundColor = .clear
         view.adjustsFontForContentSizeCategory = true
+        view.alwaysBounceVertical = false
+        view.keyboardDismissMode = .interactive
         view.textContainerInset = UIEdgeInsets(top: 6, left: 0, bottom: 6, right: 0)
         view.smartQuotesType = .no
         view.smartDashesType = .no

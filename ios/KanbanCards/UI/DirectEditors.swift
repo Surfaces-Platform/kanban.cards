@@ -12,6 +12,10 @@ struct DirectCardForm: View {
     private var frozen: Bool { session.busy || session.unresolvedOperation || session.pending.confirmed != nil || session.readOnly }
 
     var body: some View {
+        ScrollViewReader { scroll in editor(scroll) }
+    }
+
+    private func editor(_ scroll: ScrollViewProxy) -> some View {
         Form {
             if session.projectReadOnly {
                 Section {
@@ -46,6 +50,9 @@ struct DirectCardForm: View {
             Section {
                 Text(session.loadFailed ? "Retained draft unavailable" : session.pending.confirmed != nil ? "Saved; local cleanup pending" : session.unresolvedOperation ? "Outcome unconfirmed" : session.dirty ? "Local draft" : "Saved")
                     .accessibilityIdentifier("card.editing-state")
+                if session.latest.isBlocked {
+                    Label("Blocked", systemImage: "hand.raised").accessibilityIdentifier("card.blocked")
+                }
                 if let message = session.message { Text(message).textSelection(.enabled) }
                 if session.latest.archivedAt != nil && !session.projectReadOnly { Text("Archived. Restore before editing; local text is retained.") }
                 if session.unavailable { Text("Unavailable. Local recovery does not recreate the resource.") }
@@ -74,18 +81,24 @@ struct DirectCardForm: View {
                 Section("Check the document") {
                     ForEach(Array(session.findings.enumerated()), id: \.offset) { _, finding in
                         Button("\(finding.message)  ·  Line \(finding.line)") {
+                            scroll.scrollTo("card.document-editor", anchor: .top)
                             focusLine = finding.line
                             sourceMode = true
                         }
                     }
                 }
+                .id("card.findings")
             }
             Section {
                 NativeCardDocumentEditor(document: Binding(
                     get: { session.pending.draft.canonicalSource },
-                    set: { session.pending.draft.setDocument($0) }
+                    set: { source in
+                        session.pending.draft.setDocument(source)
+                        focusLine = nil
+                    }
                 ), sourceMode: sourceMode, isEditable: !frozen, focusLine: focusLine)
                 .disabled(frozen)
+                .id("card.document-editor")
             }
             ForEach(CardDraftField.allCases.filter { session.conflicts.contains($0) }, id: \.self) { field in
                 Section("Resolve \(field.label)") {
@@ -108,6 +121,9 @@ struct DirectCardForm: View {
                 NavigationLink("Activity") { ActivityView(projectID: session.projectID, cardID: session.cardID) }
                 Button("Refresh") { Task { await session.refresh() } }.disabled(session.busy || session.loadFailed)
             }
+        }
+        .onChange(of: session.findings) { _, next in
+            if !next.isEmpty { scroll.scrollTo("card.findings", anchor: .top) }
         }
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle(session.latest.title)

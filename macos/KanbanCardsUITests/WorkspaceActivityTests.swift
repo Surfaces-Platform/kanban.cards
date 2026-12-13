@@ -96,16 +96,25 @@ final class WorkspaceActivityTests: XCTestCase {
         let save = sheet.buttons["editor.save"]
         XCTAssertTrue(save.isEnabled, app.debugDescription)
         save.click()
-        let saved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == false"), object: save)
-        XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 5), .completed)
-        sheet.buttons["card.close.demo-card-licenses"].click()
+        let saved = sheet.staticTexts.matching(NSPredicate(format: "label == %@ OR value == %@", "Saved", "Saved")).firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: 5), sheet.debugDescription)
+        let close = sheet.buttons["card.close.demo-card-licenses"]
+        waitUntilEnabled(close)
+        close.click()
         XCTAssertTrue(tile.waitForExistence(timeout: 5), app.debugDescription)
-        sheet.buttons["teams.refresh"].click()
+        let refresh = sheet.buttons["teams.refresh"]
+        waitUntilEnabled(refresh)
+        refresh.click()
         XCTAssertTrue(element(containing: changedTitle, in: sheet).waitForExistence(timeout: 5), app.debugDescription)
         sheet.buttons["Done"].click()
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
         app.buttons["board.card.demo-card-licenses"].click()
         app.textViews["card.document"].assertCardTitle(changedTitle)
+    }
+
+    private func waitUntilEnabled(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"), object: element)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed, file: file, line: line)
     }
 
     private func attach(_ element: XCUIElement, named name: String) {

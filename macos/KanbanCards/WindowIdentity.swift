@@ -67,6 +67,12 @@ struct CardFilter: Equatable {
 }
 
 struct CardWindowActions {
+    var canChangeSourceMode: Bool
+    var sourceMode: Bool
+    var toggleSource: () -> Void
+    var canToggleBlocked: Bool
+    var blocked: Bool
+    var toggleBlocked: () -> Void
     var canEdit: Bool
     var canRefresh: Bool
     var canShowActivity: Bool

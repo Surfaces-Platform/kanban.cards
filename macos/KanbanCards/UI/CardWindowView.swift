@@ -69,6 +69,9 @@ struct CardWindowView: View {
             }
         }
         .focusedSceneValue(\.cardWindowActions, CardWindowActions(
+            canChangeSourceMode: canChangeSourceMode, sourceMode: editorSession?.sourceMode == true,
+            toggleSource: toggleSource, canToggleBlocked: canToggleBlocked, blocked: card?.isBlocked == true,
+            toggleBlocked: toggleBlocked,
             canEdit: canEdit, canRefresh: canRefresh, canShowActivity: canShowActivity,
             canArchive: canArchive, archived: card?.archivedAt != nil,
             comment: { if canEdit { beginComment() } },
@@ -121,18 +124,26 @@ struct CardWindowView: View {
     private var refreshAction: some View {
         Button("Refresh", systemImage: "arrow.clockwise") { Task { await refresh() } }.disabled(!canRefresh)
     }
+    private var canChangeSourceMode: Bool { canRefresh && editorSession?.sessionIsCurrent == true }
+    private var canToggleBlocked: Bool { canEdit && editorSession?.canChangeState == true }
+
+    private func toggleSource() {
+        guard canChangeSourceMode else { return }
+        editorSession?.toggleSource()
+    }
+
+    private func toggleBlocked() {
+        guard canToggleBlocked, let card, let workspace else { return }
+        Task { await setBlocked(!card.isBlocked, card: card, workspace: workspace) }
+    }
+
     private var moreActions: some View {
         NativePullDownMenu(title: "Card actions", systemImage: "ellipsis", label: "More Card actions",
             identifier: "card.actions.\(identity.cardID)", actions: [
             NativeMenuAction(title: editorSession?.sourceMode == true ? "Show Document" : "Edit Markdown Source",
-                systemImage: "doc.plaintext", isEnabled: canRefresh && editorSession?.sessionIsCurrent == true) {
-                editorSession?.toggleSource()
-            },
+                systemImage: "doc.plaintext", isEnabled: canChangeSourceMode) { toggleSource() },
             NativeMenuAction(title: card?.isBlocked == true ? "Unblock" : "Block",
-                isEnabled: canEdit && editorSession?.canChangeState == true) {
-                guard let card, let workspace, editorSession?.canChangeState == true else { return }
-                Task { await setBlocked(!card.isBlocked, card: card, workspace: workspace) }
-            },
+                isEnabled: canToggleBlocked) { toggleBlocked() },
             NativeMenuAction(title: "Activity…", systemImage: "clock", isEnabled: canShowActivity) {
                 guard canShowActivity else { return }; activeSheet = CardSheet(kind: .activity)
             },

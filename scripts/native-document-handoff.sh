@@ -36,7 +36,7 @@ export TEST_RUNNER_KANBAN_SHARED_HANDOFF_CONFIG="$runtime/private-config.json"
 export KANBAN_SHARED_HANDOFF_CONFIG="$runtime/private-config.json"
 for platform in ios macos; do
   destination="platform=macOS"
-  sign_options=(CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual CODE_SIGN_ENTITLEMENTS=)
+  sign_options=(CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual CODE_SIGN_ENTITLEMENTS= ENABLE_OUTGOING_NETWORK_CONNECTIONS=YES)
   if [[ "$platform" == ios ]]; then
     destination="platform=iOS Simulator,id=$owned_simulator"
     sign_options=(CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=)

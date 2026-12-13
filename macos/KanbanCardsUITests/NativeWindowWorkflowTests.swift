@@ -16,8 +16,9 @@ final class NativeWindowWorkflowTests: XCTestCase {
         XCTAssertTrue(first.waitForExistence(timeout: 10))
         focus(homepage, in: app)
         let title = first.cardDocument
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
         title.replaceCardTitle(with: "Draft title retained during Move")
-        XCTAssertTrue(first.buttons["editor.save"].isEnabled)
+        assertEnabled(first.buttons["editor.save"])
         XCTAssertFalse(first.popUpButtons["editor.column"].exists)
         app.menuBars.menuBarItems["Card"].click()
         app.menuItems["Move Card…"].click()
@@ -27,19 +28,19 @@ final class NativeWindowWorkflowTests: XCTestCase {
         app.menuItems["Done"].firstMatch.click()
         move.buttons["Move"].click()
         XCTAssertTrue(move.waitForNonExistence(timeout: 5))
-        XCTAssertEqual(title.cardTitle, "Draft title retained during Move")
-        first.typeKey("s", modifierFlags: .command)
-        let saved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == false"), object: first.buttons["editor.save"])
-        XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 5), .completed)
-        showBoard(app)
+        title.assertCardTitle("Draft title retained during Move")
+        assertEnabled(first.buttons["editor.save"])
         let done = board(in: app).descendants(matching: .any).matching(identifier: "board.column.done").firstMatch
-        XCTAssertTrue(done.buttons["board.card.\(homepage)"].exists)
-        assertLabel(done.buttons["board.card.\(homepage)"], contains: "Draft title retained during Move")
+        let movedCard = done.buttons["board.card.\(homepage)"]
+        assertLabel(movedCard, contains: "Review homepage hierarchy")
+        first.typeKey("s", modifierFlags: .command)
+        assertLabel(movedCard, contains: "Draft title retained during Move")
+        showBoard(app)
         focus(homepage, in: app, windowTitle: "Draft title retained during Move")
         first.buttons[XCUIIdentifierCloseWindow].click()
         showBoard(app)
         board(in: app).buttons["board.card.\(homepage)"].click()
-        XCTAssertEqual(viewer(homepage, in: app).cardDocument.cardTitle, "Draft title retained during Move")
+        viewer(homepage, in: app).cardDocument.assertCardTitle("Draft title retained during Move")
         app.terminate()
     }
 
