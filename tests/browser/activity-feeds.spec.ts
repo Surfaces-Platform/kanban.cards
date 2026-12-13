@@ -221,7 +221,7 @@ for (const scope of ["Workspace", "Project"] as const) {
     }
     await page.getByRole("button", { name: "Actions", exact: true }).click();
     await page.getByRole("button", { name: "New Card", exact: true }).click();
-    await expect(page.locator("#card-panel").getByRole("button", { name: "Create Card", exact: true })).toBeVisible();
+    await expect(page.getByRole("complementary", { name: "Card detail" }).getByRole("button", { name: "Create Card", exact: true })).toBeVisible();
     await expect(page.locator(".activity-feed")).toHaveCount(0);
     await page.locator("[data-action='close-card']").click();
     await openCard(page, seed.cards.desktopDraft.title);

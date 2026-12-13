@@ -16,9 +16,11 @@ test("team board groups by home project, opens the canonical card and refreshes 
     const { project: web } = await create<{ project: BrowserProject }>("/projects", { name: "Website", columns: [{ id: "web-review", name: "Review" }] });
     const { project: ios } = await create<{ project: BrowserProject }>("/projects", { name: "Mobile", columns: [{ id: "backlog", name: "Backlog" }, { id: "ios-review", name: "Review" }] });
     const { card } = await create<{ card: BrowserCard }>(`/projects/${web.id}/cards`, { document: source("Release", "Prepare release notes") });
+    const { card: moved } = await create<{ card: BrowserCard }>(`/projects/${ios.id}/cards`, { document: source("Release", "Review copy"), columnId: "backlog" });
     await create(`/projects/${ios.id}/cards`, { document: source("Release", "Review screenshots"), columnId: "ios-review" });
     await create(`/projects/${ios.id}/cards`, { document: source("Research", "Interview participants") });
 
+    await updateSeededCard(harness, ios.id, moved.id, moved.version, { columnId: "ios-review" });
     await signInToWorkspace(page, harness);
     await page.getByRole("button", { name: "Actions", exact: true }).click();
     await page.getByRole("button", { name: "Team boards", exact: true }).click();
@@ -28,10 +30,15 @@ test("team board groups by home project, opens the canonical card and refreshes 
       await expect(page.getByRole("region", { name, exact: true }).getByRole("heading", { name: "Review", exact: true })).toBeVisible();
     }
     await expect(page.getByRole("link", { name: /Review screenshots/ })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Mobile", exact: true }).getByRole("link")).toHaveText([/Review screenshots/, /Review copy/]);
     await expect(page.getByText("Interview participants")).toHaveCount(0);
     const tile = page.getByRole("link", { name: /Prepare release notes/ });
     await expect(tile).toContainText("Check the links");
     await expect(tile).toHaveAttribute("href", `/projects/${web.id}/cards/${card.id}`);
+    await tile.click();
+    await expect(page).toHaveURL(harness.baseUrl + `/projects/${web.id}/cards/${card.id}`);
+    await page.getByRole("button", { name: "Close Card and return to Release team board" }).click();
+    await expect(tile).toBeVisible();
     await tile.click();
     await expect(page).toHaveURL(harness.baseUrl + `/projects/${web.id}/cards/${card.id}`);
     await updateSeededCard(harness, web.id, card.id, card.version, { document: source("Research", "Prepare release notes") });

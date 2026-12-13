@@ -1,3 +1,4 @@
+import { diffChars } from "diff";
 import { Schema, Slice, type Node as RichNode } from "prosemirror-model";
 import { EditorState, TextSelection } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
@@ -34,17 +35,20 @@ const marks = commonmark.spec.marks.update("link", {
 });
 const schema = new Schema({ nodes, marks });
 const parser = new MarkdownParser(schema, defaultMarkdownParser.tokenizer, defaultMarkdownParser.tokens);
-function serialize(node: RichNode): string {
+function serialize(node: RichNode | RichNode[]): string {
   return defaultMarkdownSerializer.serialize(schema.topNodeType.create(null, node));
 }
 
-interface Block { node: RichNode; before: string; raw: string }
+interface Block { node: RichNode; before: string; raw: string; synthetic: boolean }
 export class MarkdownBody {
   readonly doc: RichNode;
   private readonly blocks: Block[] = [];
   private readonly end: string;
+  private readonly newline: string;
+  private readonly environment = {};
   constructor(readonly source: string) {
-    const doc = parser.parse(source);
+    const doc = parser.parse(source, this.environment);
+    this.newline = /\r\n|\n|\r/.exec(source)?.[0] ?? "\n";
     const lines = [0];
     for (const m of source.matchAll(/\r\n|\n|\r/g)) lines.push(m.index! + m[0].length);
     const spans = documentBlockTokens(source).filter(t => t.level === 0 && t.nesting >= 0 && t.map);
@@ -57,7 +61,7 @@ export class MarkdownBody {
       // Keep trailing line separators in the gap, including for fenced code.
       while (end > start && /[\r\n]/.test(source[end - 1])) end--;
       const tagged = node.type.create({ ...node.attrs, sourceIndex: index }, node.content, node.marks);
-      this.blocks.push({ node: tagged, before: source.slice(priorEnd, start), raw: source.slice(start, end) });
+      this.blocks.push({ node: tagged, before: source.slice(priorEnd, start), raw: source.slice(start, end), synthetic: !map });
       children.push(tagged);
       priorEnd = end;
     });
@@ -68,26 +72,44 @@ export class MarkdownBody {
   write(doc: RichNode): string {
     if (this.doc.eq(doc)) return this.source;
     let out = "", previous = -1;
-    doc.forEach((node, _offset, index) => {
+    for (let index = 0; index < doc.childCount;) {
+      const node = doc.child(index);
       const original = node.attrs.sourceIndex;
       const block = typeof original === "number" && original > previous ? this.blocks[original] : undefined;
       // Recover definitions or unfamiliar source in gaps after deleted blocks.
       if (block) {
         for (let i = previous + 1; i < original; i++) if (this.blocks[i].before.trim()) out += this.blocks[i].before;
         const gap = block.before;
-        out += index && !gap ? "\n\n" : gap;
+        out += index && !gap ? this.newline.repeat(2) : gap;
+        if (block.synthetic && gap && !/[\r\n]$/.test(gap)) out += this.newline;
         previous = original;
-      } else if (index) out += "\n\n";
-      out += block && node.eq(block.node) ? block.raw : block ? editBlock(block, node) : serialize(node);
-    });
+      } else if (index) out += this.newline.repeat(2);
+      // Enter splits a source block into two nodes with the same identity.
+      // Transfer this as one source edit so links on either side retain their spelling.
+      const group = [node];
+      index++;
+      while (block && index < doc.childCount && doc.child(index).attrs.sourceIndex === original) {
+        group.push(doc.child(index++));
+      }
+      out += block && group.length === 1 && node.eq(block.node) ? block.raw
+        : block ? editBlock(block, group, this.environment, this.newline)
+        : serialize(node).replace(/\n/g, this.newline);
+    }
     for (let i = previous + 1; i < this.blocks.length; i++) if (this.blocks[i].before.trim()) out += this.blocks[i].before;
     return out + this.end;
   }
 }
 
-function editBlock(block: Block, node: RichNode): string {
-  const oldText = serialize(block.node), newText = serialize(node);
-  if (block.raw === oldText) return newText;
+function editBlock(block: Block, group: RichNode[], environment: object, newline: string): string {
+  const oldText = serialize(block.node), newText = serialize(group);
+  const lineEnding = /\r\n|\n|\r/.exec(block.raw)?.[0] ?? newline;
+  const serialized = newText.replace(/\n/g, lineEnding);
+  if (block.raw === oldText) return serialized;
+  const expected = parser.parse(newText);
+  function preservesContent(candidate: string): boolean {
+    const parsed = parser.parse(candidate, environment);
+    return parsed.childCount === group.length && (defaultMarkdownSerializer.serialize(parsed) === newText || parsed.content.eq(expected.content));
+  }
   // Preserve inline syntax for ordinary edits inside an existing block. Locate
   // the edit with surrounding context, and verify its CommonMark interpretation.
   let left = 0, right = 0;
@@ -100,11 +122,51 @@ function editBlock(block: Block, node: RichNode): string {
     if (!needle) continue;
     const at = block.raw.indexOf(needle);
     if (at < 0 || block.raw.indexOf(needle, at+1) !== -1) continue;
-    const candidate = block.raw.slice(0, at) + before + newText.slice(left,newText.length-right) + after + block.raw.slice(at+needle.length);
-    const parsed = parser.parse(candidate);
-    if (parsed.childCount === 1 && serialize(parsed.firstChild!) === newText) return candidate;
+    const replacement = newText.slice(left, newText.length-right).replace(/\n/g, lineEnding);
+    const candidate = block.raw.slice(0, at) + before + replacement + after + block.raw.slice(at+needle.length);
+    if (preservesContent(candidate)) return candidate;
   }
-  return newText;
+  // Multiple visits to the same block can change distant words on either side
+  // of a reference, list marker or hard break. Align the serialized text to
+  // the original once and transfer only the changed character ranges.
+  const alignment = diffChars(oldText, block.raw, { timeout: 25 });
+  const changes = alignment && diffChars(oldText, newText, { timeout: 25 });
+  if (alignment && changes) {
+    const matches = new Map<number, number>();
+    let sourceOffset = 0, renderedOffset = 0;
+    for (const part of alignment) {
+      if (!part.added && !part.removed) {
+        for (let i = 0; i < part.value.length; i++) matches.set(renderedOffset+i, sourceOffset+i);
+      }
+      if (!part.removed) sourceOffset += part.value.length;
+      if (!part.added) renderedOffset += part.value.length;
+    }
+    const edits: Array<{start: number; end: number; text: string}> = [];
+    renderedOffset = 0;
+    let valid = true;
+    for (let i = 0; i < changes.length;) {
+      if (!changes[i].added && !changes[i].removed) { renderedOffset += changes[i++].value.length; continue; }
+      const start = renderedOffset;
+      let added = "";
+      while (i < changes.length && (changes[i].added || changes[i].removed)) {
+        if (changes[i].added) added += changes[i].value;
+        else renderedOffset += changes[i].value.length;
+        i++;
+      }
+      // For insertions next to markup, prefer the preceding content boundary.
+      const before = matches.get(start-1);
+      const rawStart = start === renderedOffset && before !== undefined ? before+1 : matches.get(start);
+      const rawLast = matches.get(renderedOffset-1);
+      if (rawStart === undefined || (start < renderedOffset && rawLast === undefined)) { valid = false; break; }
+      edits.push({start: rawStart, end: start === renderedOffset ? rawStart : rawLast!+1, text: added.replace(/\n/g, lineEnding)});
+    }
+    if (valid) {
+      let candidate = block.raw;
+      for (const edit of edits.reverse()) candidate = candidate.slice(0,edit.start)+edit.text+candidate.slice(edit.end);
+      if (preservesContent(candidate)) return candidate;
+    }
+  }
+  return serialized;
 }
 
 const listItem = schema.nodes.list_item;
@@ -121,6 +183,33 @@ const plugins = [
     "Mod-i": toggleMark(schema.marks.em), Enter: splitListItem(listItem), "Mod-]": sinkListItem(listItem), "Mod-[": liftListItem(listItem) }),
   keymap(baseKeymap)
 ];
+
+// Browsers expose textarea values with LF endings. Splice only the user's
+// changed range into the original source so surrounding CRLF or mixed endings
+// survive a source-mode edit, including a trip through rendered mode.
+export function applyTextareaEdit(original: string, value: string): string {
+  if (!original.includes("\r")) return value;
+  const visible = original.replace(/\r\n?/g, "\n");
+  if (visible === value) return original;
+  let left = 0;
+  let oldEnd = visible.length;
+  let newEnd = value.length;
+  while (left < oldEnd && left < newEnd && visible[left] === value[left]) left++;
+  while (oldEnd > left && newEnd > left && visible[oldEnd-1] === value[newEnd-1]) {
+    oldEnd--;
+    newEnd--;
+  }
+  let oldStart = left;
+  let sourceEnd = oldEnd;
+  let skipped = 0;
+  for (const match of original.matchAll(/\r\n/g)) {
+    const visibleIndex = match.index! - skipped++;
+    if (visibleIndex < left) oldStart++;
+    if (visibleIndex < oldEnd) sourceEnd++;
+  }
+  const newline = original.match(/\r\n|\n|\r/)?.[0] || "\n";
+  return original.slice(0,oldStart) + value.slice(left,newEnd).replace(/\n/g,newline) + original.slice(sourceEnd);
+}
 
 interface EditingSession { key: string; body: MarkdownBody; current: string; state: EditorState }
 let session: EditingSession | undefined;
@@ -141,6 +230,15 @@ export function focusBodyList(heading: string): void {
   view.dispatch(view.state.tr.setSelection(position < 0 ? TextSelection.atEnd(view.state.doc) : TextSelection.create(view.state.doc,position)));
   view.focus();
 }
+function insertTransferText(editor: EditorView, text: string, position?: number): void {
+  if (!text) return;
+  const transaction = editor.state.tr;
+  if (position !== undefined) transaction.setSelection(TextSelection.near(transaction.doc.resolve(position)));
+  if (!text.includes("\n") || transaction.selection.$from.parent.type.spec.code) transaction.insertText(text);
+  else transaction.replaceSelection(Slice.maxOpen(parser.parse(text).content));
+  editor.dispatch(transaction.scrollIntoView());
+}
+
 export function mountDocumentEditor(host: HTMLElement, key: string, body: string, readonly: boolean, onEdit: () => void): void {
   if (!session || session.key !== key || session.current !== body) {
     const markdown = new MarkdownBody(body);
@@ -149,19 +247,20 @@ export function mountDocumentEditor(host: HTMLElement, key: string, body: string
   const editing = session;
   view = new EditorView({ mount: host }, {
     state: editing.state, editable: () => !readonly,
-    attributes: { "aria-label": "Description", role: "textbox", "aria-multiline": "true", spellcheck: "true" },
+    attributes: { "aria-label": "Description", role: "textbox", "aria-readonly": String(readonly), "aria-multiline": "true", spellcheck: "true" },
     handleDOMEvents: {
       paste(editor, event) {
         if (readonly || !event.clipboardData) return false;
         // Prefer text and the same safe Markdown parser for all paste sources.
         event.preventDefault();
-        const text = event.clipboardData.getData("text/plain");
-        if (!text) return true;
-        if (!text.includes("\n") || editor.state.selection.$from.parent.type.spec.code) {
-          editor.dispatch(editor.state.tr.insertText(text).scrollIntoView());
-        } else {
-          editor.dispatch(editor.state.tr.replaceSelection(Slice.maxOpen(parser.parse(text).content)).scrollIntoView());
-        }
+        insertTransferText(editor,event.clipboardData.getData("text/plain"));
+        return true;
+      },
+      drop(editor,event) {
+        if (readonly || editor.dragging || !event.dataTransfer) return false;
+        event.preventDefault();
+        const position = editor.posAtCoords({left:event.clientX,top:event.clientY})?.pos;
+        insertTransferText(editor,event.dataTransfer.getData("text/plain"),position);
         return true;
       }
     },

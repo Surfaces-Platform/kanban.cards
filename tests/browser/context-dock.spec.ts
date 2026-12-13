@@ -167,6 +167,17 @@ test("Rendered editing preserves unseen Markdown through Create, explicit Save, 
   await expect(page.getByRole("textbox", {name:"Title"})).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(body).toBeFocused();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.press("Enter");
+  await body.evaluate(element => {
+    const clipboard = new DataTransfer();
+    clipboard.setData("text/plain","- First pasted item\n- Second pasted item");
+    element.dispatchEvent(new ClipboardEvent("paste", {clipboardData:clipboard,bubbles:true,cancelable:true}));
+  });
+  await expect(body.locator("ul li")).toHaveText(["First pasted item","Second pasted item"]);
+  await page.keyboard.press("Control+z");
+  await expect(body.locator("ul li")).toHaveCount(0);
+  expect(writes).toHaveLength(2);
   expectNoUnexpectedBrowserErrors(errors);
 });
 
@@ -216,7 +227,7 @@ test("retained drafts leave Card-local recovery cues instead of a workspace bann
     return stored.cards.find((card) => card.title === title)?.body;
   }).toBe(savedSource);
   await expect(draftCard.locator(".card-draft-state")).toHaveCount(0);
-  await expect(page.locator(".document-draft-state")).toHaveCount(0);
+  await expect(page.locator(".document-draft-state")).toBeHidden();
   await expect(titleField).toBeFocused();
   expectNoUnexpectedBrowserErrors(errors);
 });
@@ -934,3 +945,59 @@ async function postHarnessResource<T>(
   if (!response.ok) throw new Error(`POST ${pathname} failed with ${response.status}: ${await response.text()}`);
   return await response.json() as T;
 }
+
+test("Review validates the saved handoff document; repairing it and saving keeps placement until an explicit Move", async ({ page }) => {
+  const project = (await postHarnessResource<{project:{id:string}}>(harness, "/projects", {
+    name: "Handoff contract review",
+    columns: [{id:"doing",name:"Doing"},{id:"review",name:"Review"}],
+    defaultContractId:"handoff@1", reviewColumnId:"review"
+  }, "browser:doc-handoff-project")).project;
+  const raw = "---\ncustom: keep-this\n---\n# Release instructions\n\nRelease the build";
+  const card = (await postHarnessResource<{card:{id:string}}>(harness, `/projects/${project.id}/cards`,
+    { document: raw, columnId: "doing" }, "browser:doc-handoff-card")).card;
+  await signInToWorkspace(page,harness);
+  await page.getByLabel("Active Project").selectOption(project.id);
+  await openCard(page,"Release instructions");
+  const editor = page.getByRole("textbox",{name:"Description",exact:true});
+  await expect(editor).toHaveAttribute("contenteditable","true");
+  for (const label of ["Next actor","Next action","Priority","Blocked reason","Team","Markdown source"]) {
+    await expect(page.getByRole("complementary").getByLabel(label,{exact:true})).toHaveCount(0);
+  }
+  await page.getByRole("textbox",{name:"Title",exact:true}).press("Enter");
+  await expect(editor).toBeFocused();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" after approval");
+  const saved = async () => (await readSeededProject(harness,project.id)).cards.find(item=>item.id===card.id)!;
+  const moveToReview = async () => {
+    await page.getByRole("button",{name:"Move from Doing",exact:true}).click();
+    await page.getByRole("button",{name:"Move to Review",exact:true}).click();
+  };
+  await moveToReview();
+  const finding = page.locator(".card-status");
+  await expect(finding).toContainText("Add a next action");
+  await expect(finding).toContainText("Add a list item under Acceptance checks.");
+  expect(await saved()).toMatchObject({columnId:"doing",document:raw});
+  await expect(editor).toContainText("after approval");
+  await finding.getByRole("button",{name:"Edit Markdown source",exact:true}).click();
+  const source = page.getByRole("textbox",{name:"Markdown source"});
+  await expect(source).toBeFocused();
+  await page.keyboard.type("Review the build");
+  await showDocument(page);
+  await page.getByRole("button",{name:"Save",exact:true}).click();
+  await expect(page.getByText("Card updated",{exact:true})).toBeVisible();
+  expect(await saved()).toMatchObject({columnId:"doing",nextAction:"Review the build"});
+  await moveToReview();
+  await expect(finding).toContainText("Add a list item under Acceptance checks.");
+  await finding.getByRole("button",{name:"Add acceptance check",exact:true}).click();
+  await expect(editor).toBeFocused();
+  await page.keyboard.type("Verify release notes");
+  await expect(editor.locator("li")).toHaveText("Verify release notes");
+  await page.getByRole("button",{name:"Save",exact:true}).click();
+  await expect.poll(async ()=>(await saved()).body).toContain("Verify release notes");
+  const ready = await saved();
+  expect(ready.columnId).toBe("doing");
+  expect(ready.document).toContain("custom: keep-this");
+  await moveToReview();
+  await expect(page.getByRole("button",{name:"Move from Review",exact:true})).toBeVisible();
+  expect(await saved()).toMatchObject({columnId:"review",document:ready.document});
+});

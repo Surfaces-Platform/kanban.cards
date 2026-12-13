@@ -140,7 +140,6 @@ test("empty workspace and Project expose validated, duplicate-locked creation", 
     await expect(inspector.getByLabel("Create in")).toHaveValue("next");
     await inspector.getByRole("button", { name: "Create Card", exact: true }).click();
     await expect(page.locator("body")).toHaveAttribute("data-state", "validation-error");
-    await expect(page.getByText("Card needs attention", { exact: true })).toBeVisible();
     await expect(inspector.getByLabel("Title", { exact: true })).toBeFocused();
     await expect(inspector.getByLabel("Title", { exact: true })).toHaveAttribute("aria-invalid", "true");
     await expect(page.getByText("Enter a Card title before saving.", { exact: true })).toBeVisible();

@@ -6,7 +6,7 @@ import { passkeyFormCopy, publicPageTitle, renderPublicHomepage, renderPublicWeb
 import { syncPublicWebsiteMenu } from "./public-website-menu";
 import { renderCardMarkdown } from "./markdown";
 import { parseCardDocument, updateCardDocument } from "../card-document";
-import { mountDocumentEditor, detachDocumentEditor, clearDocumentEditor, currentEditorBody, focusBodyList, documentBlockTokens } from "./document-editor";
+import { applyTextareaEdit, mountDocumentEditor, detachDocumentEditor, clearDocumentEditor, currentEditorBody, focusBodyList, documentBlockTokens } from "./document-editor";
 import { mergeDocument } from "./document-merge";
 import { startRegistration, startAuthentication, type PublicKeyCredentialCreationOptionsJSON, type PublicKeyCredentialRequestOptionsJSON } from "@simplewebauthn/browser";
 
@@ -1528,10 +1528,8 @@ function renderCreateDestination(project: Project, draft: CardDraft): string {
       name: "columnId",
       value: draft.columnId,
       choices: project.columns.map((column) => ({ value: column.id, label: column.name })),
-      ariaDescribedBy: "card-create-column-help"
-    }),
-    hint: "Choose the Column where this new Card will begin."
-  }).replace('<p class="jk-help">', '<p class="jk-help" id="card-create-column-help">');
+    })
+  });
 }
 
 function renderCardDocumentSurface(draft: CardDraft, disabled: boolean, titleError: string): string {
@@ -1619,15 +1617,17 @@ function renderCardInspector(project: Project): string {
   const returnTeam = typeof history.state?.returnTeam === "string" ? history.state.returnTeam : "";
   const closeLabel = `Close Card and return to ${returnTeam ? returnTeam + " team board" : contextColumn?.name || "Column"}`;
   const createDestination = card ? "" : renderCreateDestination(project, draft);
-  const disabled = conflict || Boolean(card?.archivedAt) || (mutationInFlight && mutationKind !== "refresh");
+  const disabled = Boolean(card?.archivedAt) || (mutationInFlight && mutationKind !== "refresh");
   const finding = !conflict && cardFieldErrors.get("contract");
   const findingAction = finding ? renderButton(finding === "acceptance_checks" ? "Add acceptance check" : "Edit Markdown source", "edit-contract-finding") : "";
-  const editor = `<form id="card-document-form" class="card-form document-form" data-form="card" data-card-id="${escapeHtml(card?.id || "")}" novalidate>${renderCardDocumentSurface(draft,disabled,titleError)}${createDestination}</form>`;
-  const draftNote = hasRetainedDraft && !status && !conflict ? '<span class="document-draft-state">Local draft</span>' : "";
+  const editor = `<form id="card-document-form" class="card-form document-form" data-form="card" data-card-id="${escapeHtml(card?.id || "")}" novalidate>${renderCardDocumentSurface(draft,disabled,titleError)}</form>`;
+  const draftNote = `<span class="document-draft-state"${hasRetainedDraft && !status && !conflict ? "" : " hidden"}>Local draft</span>`;
   const panelStatus = status ? `<div class="card-status">${renderStatus(status, "card-status")}${findingAction}</div>` : renderStatus(null, "card-status");
-  const cardPanel = `<div id="card-panel" class="inspector-panel">${panelStatus}${staleMarkup}${moveConflictMarkup}${pendingCardCreate}${editor}${card && !card.archivedAt ? renderComments(card) : ""}</div>`;
+  const filtered = selectedCardFilterMessage(project,card);
+  const cardPanel = `<div id="card-panel" class="inspector-panel">${filtered ? `<p class="quiet">${escapeHtml(filtered)}</p>` : ""}${panelStatus}${staleMarkup}${moveConflictMarkup}${pendingCardCreate}${editor}${card && !card.archivedAt ? renderComments(card) : ""}</div>`;
   const menu = `<details class="document-menu"><summary aria-label="Card actions" title="Card actions">•••</summary><div class="menu-panel">${renderButton("Edit Markdown source", "edit-markdown-source")}${card ? renderButton("Revert", "discard-draft") : renderButton("Discard", "discard-draft")}${card ? renderButton("Activity", "show-activity-tab", {disabled:recoveryActive}) + renderButton("Copy Card link", "copy-card-link") + (card.archivedAt ? "" : renderButton(card.blocked ? "Unblock" : "Block", "set-card-blocked", {disabled:recoveryActive}) + renderButton("Archive", "archive-card", { priority: "risk", disabled:recoveryActive, data: `data-card-id="${escapeHtml(card.id)}"` })) : ""}</div></details>`;
-  const saveLabel = card ? "Save" : "Create Card";
+  const writing = mutationKind === "card";
+  const saveLabel = card ? (writing ? "Saving…" : "Save") : (writing ? "Creating…" : "Create Card");
   const save = cardSelected && !conflict && !moveConflictMarkup ? `<button type="submit" form="card-document-form" class="jk-button" data-priority="primary"${disabledAttribute(Boolean(card?.archivedAt))}>${saveLabel}</button>` : "";
 
   const preparingStatus = addColumnPreparing && cardOnlyQuery.matches
@@ -1641,10 +1641,10 @@ function renderCardInspector(project: Project): string {
     ? `<button class="jk-button inspector-refresh-retry" type="button" data-action="refresh-project" aria-label="Retry refresh" title="Refresh failed. Retry refresh" aria-describedby="inspector-refresh-status"${disabledAttribute()}>Retry</button>`
     : "";
   const back = documentView === "source" || !cardSelected
-    ? renderButton("Document", "edit-rendered-document")
-    : `<button type="button" class="document-back" data-action="close-card" aria-label="${escapeHtml(closeLabel)}"${disabledAttribute()}>← <span>${escapeHtml(returnTeam ? returnTeam + " team board" : "Board")}</span></button>`;
+    ? renderButton("Document", "edit-rendered-document") : "";
+  const boardBack = `<button type="button" class="document-back" data-action="close-card" aria-label="${escapeHtml(closeLabel)}"${disabledAttribute()}>← <span>${escapeHtml(returnTeam ? returnTeam + " team board" : "Board")}</span></button>`;
   const toolbarActions = `<div class="inspector-toolbar-actions">${refreshRetry}${draftNote}${save}${menu}</div>`;
-  return `<aside class="card-inspector jk-panel" aria-label="Card detail"><div class="inspector-content"><header class="inspector-toolbar document-toolbar" data-refresh-failed="${refreshFailed}"><div class="document-navigation">${back}${card ? renderMoveDisclosure(project,card,conflict) : ""}</div>${toolbarActions}</header>${refreshStatus}${preparingStatus}${cardSelected ? cardPanel : card ? renderActivity(card) : cardPanel}</div></aside>`;
+  return `<aside class="card-inspector jk-panel" aria-label="Card detail"><div class="inspector-content"><header class="inspector-toolbar document-toolbar" data-refresh-failed="${refreshFailed}"><div class="document-navigation">${boardBack}${back}${card ? renderMoveDisclosure(project,card,conflict) : createDestination}</div>${toolbarActions}</header>${refreshStatus}${preparingStatus}${cardSelected ? cardPanel : card ? renderActivity(card) : cardPanel}</div></aside>`;
 }
 
 function renderRecovery(): string {
@@ -1656,6 +1656,8 @@ function syncRecoveryNotice(): void {
   if (!session) return;
   const panel = root.querySelector("#local-recovery");
   if (panel) panel.outerHTML = renderRecovery();
+  const cue = root.querySelector<HTMLElement>(".document-draft-state");
+  if (cue && activeProject) cue.hidden = Boolean(cardConflict || cardStatus || !retainedDrafts.has(draftKey(activeProject.id,selectedCardId)));
 }
 async function readBackPendingPatch(path: string): Promise<void> {
   const operation = pendingPatches.get(path);
@@ -1883,6 +1885,7 @@ function restorePendingContext(): void {
   pendingFocusRestore = null;
   pendingScrollRestore = null;
   let target = focusId ? document.getElementById(focusId) : focusTarget ? findFocusTarget(focusTarget) : null;
+  if (!target && focusId === "card-title-input") target = document.getElementById("card-source-input");
   if (!target && focusTarget?.action === "open-card" && activeProject) {
     const card = activeProject.cards.find((candidate) => candidate.id === focusTarget.cardId);
     const heading = document.getElementById(`column-${safeId(card?.columnId || selectedMobileColumn(activeProject))}`);
@@ -1985,7 +1988,7 @@ function render(preserveEditingPosition = projectLoading): void {
     const form = bodyHost.closest<HTMLFormElement>("form")!;
     const draft = currentCardDraft(activeProject,card);
     const editingKey = JSON.stringify([session.ownerId,session.workspace?.id,activeProject.id,card?.id || "new"]);
-    mountDocumentEditor(bodyHost,editingKey,draft.body,Boolean(cardConflict || card?.archivedAt) || (mutationInFlight && mutationKind !== "refresh"), () => {
+    mountDocumentEditor(bodyHost,editingKey,draft.body,Boolean(card?.archivedAt) || (mutationInFlight && mutationKind !== "refresh"), () => {
       captureCardDraft(form); syncRecoveryNotice();
     });
   }
@@ -2085,19 +2088,18 @@ function captureCardDraft(form: HTMLFormElement): CardDraft | null {
   const sourceInput = form.querySelector<HTMLTextAreaElement>("#card-source-input");
   const titleInput = form.querySelector<HTMLTextAreaElement>("#card-title-input");
   let source = base.document!;
-  if (sourceInput) {
-    const visible = source.replace(/\r\n?/g,"\n");
-    if (sourceInput.value !== visible) source = source.includes("\r\n") ? sourceInput.value.replace(/\n/g,"\r\n") : sourceInput.value;
-  }
+  if (sourceInput) source = applyTextareaEdit(source, sourceInput.value);
   else if (titleInput) {
     const body = currentEditorBody() ?? base.body;
     const changes: {title?: string;body?: string} = {};
-    if (titleInput.value !== base.title) changes.title = titleInput.value;
+    const title = applyTextareaEdit(base.title, titleInput.value);
+    if (title !== base.title) changes.title = title;
     if (body !== base.body) changes.body = body;
     if (Object.keys(changes).length) source = updateCardDocument(source,changes);
   } else return base;
   const draft = projectDocument(base,source);
-  draft.columnId = form.querySelector<HTMLSelectElement>('[name="columnId"]')?.value || base.columnId;
+  if (base.conflictLocal !== undefined && source !== base.document) draft.conflictLocal = source;
+  draft.columnId = root.querySelector<HTMLSelectElement>("#card-create-column")?.value || base.columnId;
 
   if (sameDraft(draft, storedCardDraft(project, card))) retainedDrafts.delete(key);
   else retainedDrafts.set(key, draft);
@@ -3050,7 +3052,10 @@ async function setCardBlocked(): Promise<void> {
     const warning = await refreshCommittedProject(project.id);
     if (session) {
       if (warning) cardStatus = {tone:"warning",title:"Card updated; refresh needed",message:warning};
-      else { cardStatus = null; showConfirmation(blocked ? "Card blocked" : "Card unblocked",card.title); }
+      else {
+        cardStatus = null;
+        showConfirmation(observedWrite ? "Saved state observed" : blocked ? "Card blocked" : "Card unblocked", card.title);
+      }
     }
   } catch (error) {
     if (handlePrivateError(error)) return;
@@ -3106,6 +3111,7 @@ async function moveCard(destinationColumnId: string, explicitRetry = false): Pro
   const retryingConflict = Boolean(moveConflict);
   moveDestinationId = destination.id;
   if (!retryingConflict) movePanelOpen = true;
+  captureVisibleDrafts();
   setWorkspaceMutationsDisabled(true, "move");
   cardStatus = { tone: "neutral", title: "Preparing move", message: `Your text draft stays local while ${card.title} moves to ${destination.name}.` };
   pendingFocusId = "card-status";
@@ -3173,7 +3179,7 @@ async function moveCard(destinationColumnId: string, explicitRetry = false): Pro
     if (handlePrivateError(error)) return;
     if (error instanceof ApiError && error.status === 422 && error.findings.length) {
       cardFieldErrors.set("contract",error.findings[0].field);
-      cardStatus = {tone:"warning",title:`Before moving to ${destination.name}`, message:error.findings[0].message};
+      cardStatus = {tone:"warning",title:`Before moving to ${destination.name}`, message:error.findings.map(finding => finding.message).join(" ")};
       movePanelOpen = false; pendingFocusId = "card-status";
       return;
     }
@@ -3361,7 +3367,8 @@ async function discardDraft(): Promise<void> {
   if (selectedCardId) await loadProject(project.id);
   retainedDrafts.delete(key);
   cardConflict = null; cardFieldErrors.clear(); cardStatus = null;
-  showConfirmation("Draft reverted", "The fields show the latest saved Card.");
+  documentView = "rendered";
+  showConfirmation("Draft reverted", "The latest saved document is open.");
   pendingFocusId = "card-title-input";
   render();
 }
@@ -3826,11 +3833,11 @@ async function handleAction(button: HTMLElement): Promise<void> {
     render();
     return;
   }
-  if (action === "show-card-tab" || action === "show-activity-tab") {
+  if (action === "show-activity-tab") {
     captureVisibleDrafts();
-    if (action === "show-activity-tab" && (cardConflict || moveConflict)) return;
-    inspectorTab = action === "show-activity-tab" ? "activity" : "card";
-    pendingFocusId = inspectorTab === "activity" ? "activity-panel" : "card-title-input";
+    if (cardConflict || moveConflict) return;
+    inspectorTab = "activity";
+    pendingFocusId = "activity-panel";
     render();
     return;
   }
@@ -3867,6 +3874,8 @@ async function handleAction(button: HTMLElement): Promise<void> {
 
 root.addEventListener("click", (event) => {
   const target = event.target as HTMLElement;
+  const cardMenu = root.querySelector<HTMLDetailsElement>(".document-menu[open]");
+  if (cardMenu && !cardMenu.contains(target)) cardMenu.open = false;
   const link = target.closest<HTMLAnchorElement>("a[data-team-navigation]");
   if (link && teamView && event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
     event.preventDefault();
@@ -3927,7 +3936,9 @@ root.addEventListener("focusout", (event) => {
 
 root.addEventListener("change", (event) => {
   const target = event.target as HTMLSelectElement;
-  const cardForm = target.closest<HTMLFormElement>("form[data-form='card']");
+  const cardForm = target.id === "card-create-column"
+    ? root.querySelector<HTMLFormElement>("#card-document-form")
+    : target.closest<HTMLFormElement>("form[data-form='card']");
   if ((mutationInFlight && !(mutationKind === "refresh" && cardForm)) || projectEditorMode || addColumnDraft) return;
   if (target.id.startsWith("board-filter-") && activeProject) {
     const filters = { ...cardFilters(activeProject) };
@@ -3987,22 +3998,18 @@ root.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && target.id === "card-title-input" && !event.isComposing) {
     event.preventDefault(); root.querySelector<HTMLElement>("#card-body-input")?.focus(); return;
   }
-  if (mutationKind === "refresh" && (event.key === "Escape" || target.getAttribute("role") === "tab" && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key))) {
+  if (mutationKind === "refresh" && event.key === "Escape") {
     event.preventDefault();
-    return;
-  }
-  if (target.getAttribute("role") === "tab" && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
-    event.preventDefault();
-
-    const showActivity = event.key === "ArrowRight" || event.key === "End";
-    if (showActivity && !document.querySelector("#activity-tab")) return;
-    if (showActivity && (cardConflict || moveConflict)) return;
-    inspectorTab = showActivity ? "activity" : "card";
-    pendingFocusId = inspectorTab === "activity" ? "activity-panel" : "card-title-input";
-    render();
     return;
   }
   if (event.key !== "Escape") return;
+  const cardMenu = root.querySelector<HTMLDetailsElement>(".document-menu[open]");
+  if (cardMenu) {
+    event.preventDefault();
+    cardMenu.open = false;
+    cardMenu.querySelector("summary")?.focus();
+    return;
+  }
   if (accessContext === "root" && workspaceCreationOpen && workspaceChoices.length) {
     event.preventDefault();
     if (!mutationInFlight) void cancelWorkspaceCreation();

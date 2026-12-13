@@ -2413,6 +2413,9 @@ body[data-state="empty-workspace"] .workbench {
   min-height: 55vh;
   padding: clamp(1.3rem, 4vw, 3.5rem) clamp(1rem, 3vw, 2.5rem);
 }
+/* A refresh status above the editor must leave enough scroll range to keep
+   the focused text at its previous position, including on a short card. */
+.card-inspector .inspector-panel { min-block-size: calc(100% - 4rem); }
 .card-document-page { max-inline-size: 48rem; margin: 0 auto; }
 .card-document-page h1 { margin: 0 0 1.5rem; line-height: 1.18; }
 .card-inspector .document-title, .card-inspector .document-source, .card-inspector .document-body {
@@ -2453,8 +2456,15 @@ body[data-state="empty-workspace"] .workbench {
 .document-body img.ProseMirror-separator { inline-size: 0; block-size: 0; display: inline; }
 .document-body .ProseMirror-trailingBreak { display: inline; }
 .card-inspector .document-source { min-block-size: 23rem; line-height: 1.55; resize: vertical; }
-.document-form > .jk-field { margin-block-start: 1rem; }
+.document-navigation .jk-field { display: flex; align-items: center; gap: .35rem; margin: 0; }
+.document-navigation .jk-field label { font-size: .8rem; white-space: nowrap; }
+.document-navigation .select-control { inline-size: auto; max-inline-size: 10rem; }
 @media (max-width: 38rem) {
   .document-toolbar .document-draft-state { display: none; }
   .document-toolbar { row-gap: .25rem; }
+  .document-toolbar[data-refresh-failed="true"],
+  .document-toolbar[data-refresh-failed="true"] .document-navigation,
+  .document-toolbar[data-refresh-failed="true"] .inspector-toolbar-actions { gap: .15rem; }
+  .document-toolbar[data-refresh-failed="true"] .document-back span { display: none; }
+  .document-toolbar[data-refresh-failed="true"] .document-back { min-inline-size: 2.75rem; }
 }

@@ -101,7 +101,7 @@ Rotate a key by creating its replacement, updating the client, checking access, 
 
 Open a Card to edit its rendered title, paragraphs, headings and lists. **Save** commits the document. Open **Card actions → Edit Markdown source** to work with the same draft as plain Markdown.
 
-The optional YAML header holds descriptive work metadata:
+The optional YAML header holds descriptive work metadata.
 
 ```markdown
 ---
@@ -115,7 +115,14 @@ priority: High
 Explain what changed for customers.
 ```
 
-The card menu provides Block, Unblock, Archive, and recovery actions. The button showing the current Column moves the Card. A handoff contract can require a next action and an acceptance-check list before entering the Project's configured Review column. A rejected move retains the current Column. After saving the correction, choose the destination again. Workspace team boards group active matching Cards by home Project and preserve each Project’s Columns and Card links.
+The card menu provides Block, Unblock, Archive, and recovery actions. The button showing the current Column moves the Card. A handoff contract can require a next action and an acceptance-check list before entering the Project's configured Review column. A rejected move retains the current Column. After saving the correction, choose the destination again. Open **Workspace → Team boards** and choose the value you used for `team`. Each matching Card appears under its home Project, in its current Column. Its link opens the same document as the Project board.
+
+From a bound project, agents can export and edit the same document. The export prints the card version used for the read. Supply that version when submitting the edited file.
+
+```bash
+node .agents/skills/kanban-cards/scripts/kanban-cards-client.mjs export-card --card <card-id> --out card.md
+node .agents/skills/kanban-cards/scripts/kanban-cards-client.mjs update-card --card <card-id> --version <observed-version> --document-file card.md
+```
 
 The board combines Next actor, Priority, and Blocked filters. For example, choose Agent, High, and Unblocked to find work an agent can pick up next. Counts show matching Cards out of all active Cards. Clear filters restores the full board. Filtering keeps an open Card available while you edit, even if your changes remove it from the matching results.
 

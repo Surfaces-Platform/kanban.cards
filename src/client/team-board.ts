@@ -43,7 +43,8 @@ export function renderTeamView(view: TeamView, escape: (s: string) => string): s
   if (view.team) {
     content = view.projects.map(project => {
       const lanes = project.columns.map(column => {
-        const cards = project.cards.filter(card => card.columnId === column.id);
+        const cards = project.cards.filter(card => card.columnId === column.id)
+          .sort((left, right) => left.position - right.position);
         const tiles = cards.map(card => {
           const path = objectPath({ projectId: project.id, cardId: card.id });
           return `<a class="board-card jk-card team-card" id="team-card:${escape(path)}" data-team-navigation href="${escape(path)}"><span class="card-title">${escape(card.title)}</span>${card.nextAction ? `<span class="card-next-action">${escape(card.nextAction)}</span>` : ""}</a>`;
