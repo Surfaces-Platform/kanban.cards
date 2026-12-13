@@ -1703,6 +1703,7 @@ body[data-state="empty-workspace"] .workbench {
 }
 
 .card-inspector .surface-card-form {
+  grid-template-columns: minmax(0, 1fr);
   display: grid;
   gap: var(--jk-space-3);
   padding: calc(var(--jk-space-4) * 1.5) var(--jk-space-4) var(--jk-space-4);
@@ -2332,7 +2333,7 @@ body[data-state="empty-workspace"] .workbench {
 }
 
 /* Keep semantic fieldsets neutral inside the existing Card editor. */
-.card-edit-fields { display: grid; gap: var(--jk-space-3); border: 0; min-width: 0; padding: 0; margin: 0; }
+.card-edit-fields { display: grid; grid-template-columns: minmax(0, 1fr); inline-size: 100%; gap: var(--jk-space-3); border: 0; min-width: 0; padding: 0; margin: 0; }
 #local-recovery:empty { display: none; }
 #local-recovery details { padding: .5rem 1rem; }
 #local-recovery .jk-status, .stale-review fieldset { min-width: 0; overflow-wrap: anywhere; }
