@@ -1,3 +1,4 @@
+import type { ContractId } from "./card-contracts";
 import type { Pool, PoolClient } from "pg";
 
 export type ActivityChannel = "web" | "api" | "native";
@@ -27,6 +28,11 @@ export type CardPriority = "High" | "Medium" | "Low";
 export interface Card {
   id: string;
   externalKey?: string;
+  /** Legacy rows remain readable until the first document or state edit. */
+  document?: string;
+  contractId?: ContractId;
+  team?: string;
+  blocked?: boolean;
   title: string;
   body: string;
   nextActor: CardNextActor | null;
@@ -74,6 +80,8 @@ export interface Project {
   name: string;
   description: string;
   idea?: ProjectIdea;
+  defaultContractId?: ContractId;
+  reviewColumnId?: string | null;
   columns: Column[];
   cards: Card[];
   activity: Activity[];

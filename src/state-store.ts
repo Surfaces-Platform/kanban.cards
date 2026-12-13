@@ -1,3 +1,5 @@
+import { documentFields } from "./card-record";
+import { contractId } from "./card-contracts";
 import { normalizeProjectIdea } from "./project-idea";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
@@ -295,6 +297,8 @@ function normalizeProject(value: unknown): Project {
     name,
     description: stringValue(project.description),
     ...(project.idea === undefined ? {} : { idea: normalizeProjectIdea(project.idea) }),
+    ...(project.defaultContractId === undefined ? {} : { defaultContractId: contractId(project.defaultContractId) }),
+    ...(project.reviewColumnId === undefined ? {} : { reviewColumnId: project.reviewColumnId === null ? null : requiredString(project.reviewColumnId, "Review column id") }),
     columns,
     cards,
     activity,
@@ -317,12 +321,24 @@ function normalizeColumn(value: unknown): Column {
 function normalizeCard(value: unknown): Card {
   const card = requireRecord(value, "Card");
   const externalKey = optionalString(card.externalKey);
+  const legacy = {
+    title: requiredString(card.title, "Card title"),
+    body: stringValue(card.body),
+    ...normalizeCardWorkFields(card)
+  };
+  if (card.document !== undefined && (typeof card.document !== "string" || typeof card.blocked !== "boolean")) {
+    throw new Error("Stored Card document and blocked state must be valid.");
+  }
+  if (card.document === undefined && (card.blocked !== undefined || card.contractId !== undefined || card.team !== undefined)) {
+    throw new Error("Stored Card document is missing.");
+  }
+  const content = typeof card.document === "string"
+    ? documentFields(card.document, contractId(card.contractId), card.blocked as boolean)
+    : legacy;
   return {
     id: requiredString(card.id, "Card id"),
     ...(externalKey ? { externalKey } : {}),
-    title: requiredString(card.title, "Card title"),
-    body: stringValue(card.body),
-    ...normalizeCardWorkFields(card),
+    ...content,
     columnId: requiredString(card.columnId, "Card columnId"),
     position: nonNegativeInteger(card.position, "Card position"),
     version: positiveInteger(card.version, "Card version"),
