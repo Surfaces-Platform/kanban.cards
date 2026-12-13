@@ -110,8 +110,10 @@ const requiredActions: Array<{ capability: string; actions: string[] }> = [
   { capability: "explicit Project Refresh", actions: ["refresh-project"] },
   { capability: "Card creation", actions: ["new-card"] },
   { capability: "Card selection", actions: ["open-card"] },
-  { capability: "Description Write view", actions: ["show-description-write"] },
-  { capability: "Description Preview", actions: ["show-description-preview"] },
+  { capability: "Markdown source editing", actions: ["edit-markdown-source"] },
+  { capability: "Rendered document editing", actions: ["edit-rendered-document"] },
+  { capability: "Explicit blocked state", actions: ["set-card-blocked"] },
+  { capability: "Team board navigation", actions: ["show-team-boards"] },
   { capability: "Card movement disclosure", actions: ["toggle-move-panel"] },
   { capability: "Card movement commit", actions: ["move-card"] },
   { capability: "Card movement recovery", actions: ["retry-move", "cancel-move"] },
@@ -391,7 +393,7 @@ function checkApplicationSource(app: SourceFile, violations: Violation[]): void 
   const inspector = functionSection(app.source, "renderCardInspector");
   if (inspector) {
     const inspectorIndex = app.source.indexOf(inspector);
-    if (!/<aside\b/i.test(inspector) || !/aria-labelledby=/.test(inspector)) {
+    if (!/<aside\b/i.test(inspector) || !/aria-label(?:ledby)?=/.test(inspector)) {
       addViolation(
         violations,
         app.file,
@@ -414,7 +416,7 @@ function checkApplicationSource(app: SourceFile, violations: Violation[]): void 
   if (inspector && !/if\s*\(\s*!card\s*&&\s*!creatingCard\s*\)\s*return\s*["']{2}/.test(inspector)) {
     addViolation(violations, app.file, app.source, app.source.indexOf(inspector), "Card inspector must render only when a Card is selected or being created");
   }
-  if (inspector && (!/>Save<\/button>/.test(inspector) || !/renderButton\("Revert", "discard-draft"\)/.test(inspector))) {
+  if (inspector && (!inspector.includes('form="card-document-form"') || !inspector.includes('"Save"') || !/renderButton\("Revert", "discard-draft"\)/.test(inspector))) {
     addViolation(violations, app.file, app.source, app.source.indexOf(inspector), "selected Card detail must expose explicit Save and Revert actions");
   }
   if (inspector && /renderSelect\s*\(/.test(inspector)) {
@@ -426,16 +428,14 @@ function checkApplicationSource(app: SourceFile, violations: Violation[]): void 
   if (inspector && !/card\s*\?\s*renderMoveDisclosure\s*\(/.test(inspector)) {
     addViolation(violations, app.file, app.source, app.source.indexOf(inspector), "selected Card detail must expose the canonical Move disclosure");
   }
-  for (const marker of [
-    'aria-label="Description view"',
-    'ariaLabel: "Description"',
-    'renderCardMarkdown(draft.body)',
-    'Nothing to preview.',
-    'role="tabpanel"'
-  ]) {
-    if (inspector && !inspector.includes(marker)) {
-      addViolation(violations, app.file, app.source, app.source.indexOf(inspector), "Card Description must expose the accepted Write and safe Preview contract", marker);
+  const documentSurface = functionSection(app.source, "renderCardDocumentSurface");
+  for (const marker of ['ariaLabel: "Title"', 'ariaLabel: "Markdown source"', "data-document-body"]) {
+    if (!documentSurface.includes(marker)) {
+      violations.push({ file: app.file, line: 1, reason: "Card detail needs a rendered document and a source editor for the same draft", code: marker });
     }
+  }
+  if (/renderSelect\(|renderField\(/.test(documentSurface)) {
+    addViolation(violations, app.file, app.source, app.source.indexOf(documentSurface), "Card metadata belongs in document frontmatter");
   }
   firstMatchViolation(
     violations,
@@ -529,8 +529,8 @@ function checkApplicationSource(app: SourceFile, violations: Violation[]): void 
     );
   }
   const activity = functionSection(app.source, "renderActivity");
-  if (activity && !/role=["']tabpanel["']/.test(activity)) {
-    addViolation(violations, app.file, app.source, app.source.indexOf(activity), "Activity must be a distinct top-level inspector tab panel");
+  if (activity && !/role=["']region["'] aria-label=["']Card activity["']/.test(activity)) {
+    addViolation(violations, app.file, app.source, app.source.indexOf(activity), "Card Activity needs its own labeled region");
   }
   const comments = functionSection(app.source, "renderComments");
   if (comments && /renderActivity|Recent activity|<details\b|Conversation|No Comments|contextual attribution|not verified identit|jk-count/.test(comments)) {
@@ -548,8 +548,8 @@ function checkApplicationSource(app: SourceFile, violations: Violation[]): void 
   if (summary && !/renderCardMarkdown\(value\)\.text/.test(summary)) {
     addViolation(violations, app.file, app.source, app.source.indexOf(summary), "board summaries must derive from the safe Markdown representation");
   }
-  if (!functionSection(app.source, "cardBodyValue")) {
-    violations.push({ file: app.file, line: 1, reason: "Card Markdown source must use body-specific newline normalization without title-style trimming", code: "function cardBodyValue(...)" });
+  if (!/const body = \{ document: draft\.document!? \}/.test(functionSection(app.source, "saveCard"))) {
+    violations.push({ file: app.file, line: 1, reason: "Save must submit the complete draft Markdown document", code: "document: draft.document" });
   }
 
   if (!/retainedDrafts\s*=\s*recoveryMap<CardDraft>\("card"\)/.test(app.source) || !functionSection(app.source, "bindRecovery")) {

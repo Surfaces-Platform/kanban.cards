@@ -1,5 +1,6 @@
 /// <reference lib="dom" />
 
+import { cardAction, showDocument, editMarkdown, readMarkdown } from "./support/document-editor";
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -168,34 +169,32 @@ test("skill and browser complete one isolated product loop from empty through ar
   await expect(boardCard.locator(".card-summary")).toHaveText("Skill-created plan Created by the bundled skill from an isolated empty Project.");
   await boardCard.click();
   await expect(page.getByLabel("Title", { exact: true })).toHaveValue(CARD_TITLE);
-  await expect(page.getByLabel("Description", { exact: true })).toHaveValue(CARD_BODY);
-  await page.getByRole("tab", { name: "Preview", exact: true }).click();
-  await expect(page.getByRole("tabpanel", { name: "Preview", exact: true }).getByRole("heading", { name: "Skill-created plan" })).toBeVisible();
-
-  await page.getByRole("tab", { name: "Activity", exact: true }).click();
+  const body = page.getByRole("textbox", { name: "Description", exact: true });
+  await expect(body.getByRole("heading", { name: "Skill-created plan" })).toBeVisible();
+  expect((await readMarkdown(page)).body).toBe(CARD_BODY);
+  await showDocument(page);
+  await cardAction(page, "Activity");
   await expect(page.getByText(`Created card ${CARD_TITLE}.`, { exact: true })).toBeVisible();
-  await page.getByRole("tab", { name: "Card", exact: true }).click();
-  await expect(page.getByRole("tab", { name: "Preview", exact: true })).toHaveAttribute("aria-selected", "true");
-  await page.getByRole("tab", { name: "Write", exact: true }).click();
+  await showDocument(page);
 
-  await page.getByLabel("Description", { exact: true }).fill(BROWSER_BODY);
-  await page.getByRole("tab", { name: "Preview", exact: true }).click();
-  await expect(page.getByRole("tabpanel", { name: "Preview", exact: true }).getByRole("heading", { name: "Browser update" })).toBeVisible();
-  await expect(page.getByRole("tabpanel", { name: "Preview", exact: true }).getByRole("listitem")).toHaveCount(2);
+  await editMarkdown(page, { body: BROWSER_BODY });
+  await showDocument(page);
+  await expect(body.getByRole("heading", { name: "Browser update" })).toBeVisible();
+  await expect(body.getByRole("listitem")).toHaveCount(2);
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect.poll(async () => {
     const stored = await readSeededProject(harness!, projectId);
     return stored.cards.find((card) => card.id === cardId)?.body;
   }).toBe(BROWSER_BODY);
-  await page.getByRole("tab", { name: "Activity", exact: true }).click();
-  await page.getByRole("tab", { name: "Card", exact: true }).click();
+  await cardAction(page, "Activity");
+  await showDocument(page);
 
   await page.getByLabel("Add Comment", { exact: true }).fill(BROWSER_COMMENT);
   await page.locator("form[data-form='comment']").getByRole("button", { name: "Add Comment", exact: true }).click();
   await expect(page.locator("#toast-region").getByText("Comment added", { exact: true })).toBeVisible();
   await expect(page.getByText(BROWSER_COMMENT, { exact: true })).toBeVisible();
 
-  await page.getByRole("button", { name: "Move…", exact: true }).click();
+  await page.getByRole("button", { name: /^Move from / }).click();
   await expect(page.getByRole("heading", { name: "Move Card", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Move to Doing", exact: true }).click();
   await expect(page.locator("#toast-region").getByText("Card moved", { exact: true })).toBeVisible();
@@ -224,11 +223,11 @@ test("skill and browser complete one isolated product loop from empty through ar
   await expect(page.locator("#toast-region").getByText("Refresh complete", { exact: true })).toBeVisible();
   await expect(page.getByLabel("Title", { exact: true })).toHaveValue(CARD_TITLE);
   await expect(page.getByText(SKILL_COMMENT, { exact: true })).toBeVisible();
-  await page.getByRole("tab", { name: "Activity", exact: true }).click();
+  await cardAction(page, "Activity");
   await expect(page.getByText(`product-loop-skill commented on ${CARD_TITLE}.`, { exact: true })).toBeVisible();
-  await page.getByRole("tab", { name: "Card", exact: true }).click();
+  await showDocument(page);
 
-  await page.getByRole("button", { name: "Archive", exact: true }).click();
+  await cardAction(page, "Archive");
   await expect(boardCard).toHaveCount(0);
   const undo = page.getByRole("button", { name: "Undo archive", exact: true });
   await expect(undo).toBeVisible();

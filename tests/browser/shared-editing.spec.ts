@@ -1,6 +1,7 @@
 /// <reference lib="dom" />
 import { expect, test, type Page } from "@playwright/test";
 import { authenticate, cardButton, openCard, readSeededProject, seedBrowserWorkspace, startBrowserHarness, updateSeededCard, type BrowserHarness, type SeededWorkspace } from "./support/context-dock-harness";
+import { cardAction, editMarkdown, readMarkdown, showDocument } from "./support/document-editor";
 let harness: BrowserHarness; let seed: SeededWorkspace;
 test.beforeEach(async ({ page }) => { harness = await startBrowserHarness(); seed = await seedBrowserWorkspace(harness); await page.setViewportSize({ width: 1440, height: 1000 }); await authenticate(page, harness); });
 test.afterEach(async () => { await harness.stop(); });
@@ -15,12 +16,12 @@ test("SI-001,003,004: editable selection writes only on Save; Close/reload retai
   const baseline = await stored(); let patches = 0;
   page.on("request", request => { if (request.method() === "PATCH") patches++; });
   const source = "    code\n\nUnsent source  \n";
-  await description(page).fill(source); await title(page).focus();
-  await page.getByRole("tab", { name: "Activity", exact: true }).click();
+  await editMarkdown(page, { body: source }); await showDocument(page);
+  await cardAction(page, "Activity");
   expect((await stored()).body).toBe(baseline.body); expect(patches).toBe(0);
-  await page.getByRole("tab", { name: "Card", exact: true }).click();
+  await showDocument(page);
   await page.getByRole("button", { name: /Close Card/ }).click();
-  await reopen(page); await expect(description(page)).toHaveValue(source);
+  await reopen(page); expect((await readMarkdown(page)).body).toBe(source); await showDocument(page);
   await save(page).click(); await expect(page.getByText("Card updated", { exact: true })).toBeVisible();
   expect((await stored()).body).toBe(source); expect(patches).toBe(1);
 });
@@ -30,7 +31,7 @@ test("SI-005: standalone Move changes only placement, retains dirty text, then S
   const bodies: Record<string, unknown>[] = [];
   page.on("request", request => { if (request.method() === "PATCH") bodies.push(request.postDataJSON()); });
   await title(page).fill("Unsent title after Move");
-  await page.getByRole("button", { name: "Move…", exact: true }).click();
+  await page.getByRole("button", { name: /^Move from / }).click();
   await page.getByRole("button", { name: "Move to Done", exact: true }).click();
   await expect(page.getByRole("button", { name: "Close Card and return to Done" })).toBeVisible();
   expect(await stored()).toMatchObject({ title: baseline.title, body: baseline.body, columnId: "done" });
@@ -49,7 +50,7 @@ test("SI-007,008: Save merges external untouched fields and Comment version chan
   await page.getByRole("button", { name: "Add Comment", exact: true }).click();
   await expect(page.getByText("Comment added", { exact: true })).toBeVisible();
   await expect(title(page)).toHaveValue("My dirty title");
-  await expect(description(page)).toHaveValue("External untouched Description\n");
+  expect((await readMarkdown(page)).body).toBe("External untouched Description\n"); await showDocument(page);
   await save(page).click(); await expect(page.getByText("Card updated", { exact: true })).toBeVisible();
   expect(await stored()).toMatchObject({ title: "My dirty title", body: "External untouched Description\n", priority: "High" });
 });
@@ -60,18 +61,18 @@ test("SI-009: differing same-field values require choices; Revert reads latest a
   let patches = 0; page.on("request", request => { if (request.method() === "PATCH") patches++; });
   await save(page).click();
   await expect(page.getByRole("heading", { name: "The stored Card changed", exact: true })).toBeVisible();
-  expect(patches).toBe(0); await expect(description(page)).toHaveValue("Independent saved source");
+  expect(patches).toBe(0); await expect(description(page)).toHaveText("Independent saved source");
   await page.getByRole("button", { name: "Keep draft", exact: true }).click();
   await save(page).click(); await expect(page.getByText("Card updated", { exact: true })).toBeVisible();
   expect((await stored()).title).toBe("My conflicting title");
   await title(page).fill("Do not save this");
-  page.once("dialog", dialog => dialog.accept()); await page.getByRole("button", { name: "Revert", exact: true }).click();
+  page.once("dialog", dialog => dialog.accept()); await cardAction(page, "Revert");
   await expect(title(page)).toHaveValue("My conflicting title"); expect(patches).toBe(1);
 });
 
 test("SI-010: lost Card-create response retries the frozen payload/key once and retains later edits", async ({ page }) => {
   await page.getByRole("button", { name: "Actions", exact: true }).click(); await page.getByRole("button", { name: "New Card", exact: true }).click();
-  await title(page).fill("Frozen creation title"); await description(page).fill("Frozen body\n");
+  await title(page).fill("Frozen creation title"); await editMarkdown(page, { body: "Frozen body\n" }); await showDocument(page);
   const attempts: Array<{ body: unknown; key: string | undefined }> = []; let lose = true;
   await page.route(`**/api/projects/${seed.projectId}/cards`, async route => {
     if (route.request().method() !== "POST") return route.continue();
@@ -89,7 +90,7 @@ test("SI-010: lost Card-create response retries the frozen payload/key once and 
 });
 
 test("SI-011: lost PATCH response reads back matching saved values without a duplicate PATCH or false receipt", async ({ page }) => {
-  await openCard(page, seed.cards.desktopDraft.title); await description(page).fill("Saved despite missing response\n");
+  await openCard(page, seed.cards.desktopDraft.title); await editMarkdown(page, { body: "Saved despite missing response\n" }); await showDocument(page);
   let attempts = 0;
   await page.route(`**/api/projects/${seed.projectId}/cards/${seed.cards.desktopDraft.id}`, async route => {
     if (route.request().method() !== "PATCH") return route.continue();
@@ -107,7 +108,7 @@ test("SI-012: confirmed write plus failed refresh stays saved and does not offer
   await page.route("**/api/projects", route => route.request().method() === "GET" && fail ? route.fulfill({ status: 503, contentType: "application/json", body: '{"error":"Synthetic refresh unavailable"}' }) : route.continue());
   await save(page).click(); await expect(page.getByText("Card updated; refresh needed", { exact: true })).toBeVisible();
   expect(writes).toBe(1); expect((await stored()).body).toBe("Confirmed before refresh fails");
-  await expect(description(page)).toHaveValue("Confirmed before refresh fails");
+  await expect(description(page)).toHaveText("Confirmed before refresh fails");
 });
 
 test("SI-014: external archive retains dirty draft and never implicitly restores on Save", async ({ page }) => {
@@ -116,9 +117,9 @@ test("SI-014: external archive retains dirty draft and never implicitly restores
   let patches = 0; page.on("request", request => { if (request.method() === "PATCH") patches++; });
   await save(page).click(); await expect(page.getByRole("button", { name: "Restore Card", exact: true })).toBeVisible();
   expect((await stored()).archivedAt).not.toBeNull(); expect(patches).toBe(0);
-  await expect(description(page)).toHaveValue("Draft across archive"); await expect(description(page)).toBeDisabled();
+  await expect(description(page)).toHaveText("Draft across archive"); await expect(description(page)).toHaveAttribute("contenteditable", "false");
   await page.getByRole("button", { name: "Restore Card", exact: true }).click();
-  await expect(description(page)).toBeEnabled(); await expect(description(page)).toHaveValue("Draft across archive");
+  await expect(description(page)).toHaveAttribute("contenteditable", "true"); await expect(description(page)).toHaveText("Draft across archive");
   expect(patches).toBe(1); expect((await stored()).body).toBe(seed.cards.desktopDraft.body);
 });
 
@@ -128,7 +129,7 @@ test("SI-015: sign-out hides durable Card and Comment drafts, same-owner sign-in
   await expect(page.getByLabel("Owner key")).toBeVisible(); await expect(page.locator("body")).not.toContainText("Private unsent");
   expect(await page.evaluate(() => JSON.stringify(localStorage).includes("Private unsent source"))).toBe(true);
   await page.getByLabel("Owner key").fill(harness.ownerKey); await page.getByRole("button", { name: "Open workspace", exact: true }).click();
-  await openCard(page, seed.cards.desktopDraft.title); await expect(description(page)).toHaveValue("Private unsent source"); await expect(page.getByLabel("Add Comment", { exact: true })).toHaveValue("Private unsent Comment");
+  await openCard(page, seed.cards.desktopDraft.title); await expect(description(page)).toHaveText("Private unsent source"); await expect(page.getByLabel("Add Comment", { exact: true })).toHaveValue("Private unsent Comment");
   expect((await stored()).body).toBe(seed.cards.desktopDraft.body);
 });
 
@@ -139,20 +140,20 @@ test("SI-016: a changed verified owner hides recovery and fences the pending Sav
     if (route.request().method() !== "GET") return route.continue(); const response = await route.fetch(); const data = await response.json(); await route.fulfill({ response, json: { ...data, ownerId: "synthetic-other-owner" } });
   });
   await save(page).click(); await expect(page.getByText("Your session ended", { exact: true })).toBeVisible(); await expect(page.locator("body")).not.toContainText("Owner A unsent source"); expect(writes).toBe(0);
-  await page.unroute("**/api/session"); await page.getByLabel("Owner key").fill(harness.ownerKey); await page.getByRole("button", { name: "Open workspace", exact: true }).click(); await openCard(page, seed.cards.desktopDraft.title); await expect(description(page)).toHaveValue("Owner A unsent source");
+  await page.unroute("**/api/session"); await page.getByLabel("Owner key").fill(harness.ownerKey); await page.getByRole("button", { name: "Open workspace", exact: true }).click(); await openCard(page, seed.cards.desktopDraft.title); await expect(description(page)).toHaveText("Owner A unsent source");
 });
 
 test("SI-017: browser quota failure is visible, blocks writes, and explicit Retry restores durability", async ({ page }) => {
   await openCard(page, seed.cards.desktopDraft.title);
   await page.evaluate(() => { const original = Storage.prototype.setItem; (window as any).__restoreStorage = () => { Storage.prototype.setItem = original; }; Storage.prototype.setItem = function(key, value) { if (key.startsWith("kanban.cards:recovery:")) throw new DOMException("Synthetic quota failure", "QuotaExceededError"); return original.call(this, key, value); }; });
-  await description(page).fill("Latest memory-only source\n"); await expect(page.getByText("Local draft recovery needs attention", { exact: true })).toBeVisible();
+  await editMarkdown(page, { body: "Latest memory-only source\n" }); await showDocument(page); await expect(page.getByText("Local draft recovery needs attention", { exact: true })).toBeVisible();
   await save(page).click();
   await expect(page.getByText("Card was not saved", { exact: true })).toBeVisible();
   await expect(save(page)).toBeEnabled();
   expect((await stored()).body).toBe(seed.cards.desktopDraft.body);
   await page.evaluate(() => (window as any).__restoreStorage()); await page.getByRole("button", { name: "Retry local storage", exact: true }).click();
   await expect(page.getByText("Local draft recovery needs attention", { exact: true })).toHaveCount(0);
-  await reopen(page); await expect(description(page)).toHaveValue("Latest memory-only source\n");
+  await reopen(page); expect((await readMarkdown(page)).body).toBe("Latest memory-only source\n"); await showDocument(page);
 });
 
 test("SI-018: divergent tabs retain independent Card and Comment copies without replacing active text", async ({ page, context }) => {
@@ -160,17 +161,17 @@ test("SI-018: divergent tabs retain independent Card and Comment copies without 
   const second = await context.newPage(); await second.goto(harness.baseUrl); await openCard(second, seed.cards.desktopDraft.title);
   await description(page).fill("Tab A divergent source"); await description(second).fill("Tab B divergent source");
   await page.getByLabel("Add Comment", { exact: true }).fill("Tab A Comment"); await second.getByLabel("Add Comment", { exact: true }).fill("Tab B Comment");
-  await expect(description(page)).toHaveValue("Tab A divergent source"); await expect(description(second)).toHaveValue("Tab B divergent source");
+  await expect(description(page)).toHaveText("Tab A divergent source"); await expect(description(second)).toHaveText("Tab B divergent source");
   await expect(page.getByText("Other draft copies are retained", { exact: true })).toBeVisible();
   const raw = await page.evaluate(() => JSON.stringify(localStorage)); expect(raw).toContain("Tab A divergent source"); expect(raw).toContain("Tab B divergent source"); expect(raw).toContain("Tab A Comment"); expect(raw).toContain("Tab B Comment");
   await second.close();
 });
 
 test("SI-004: unsent new Card and Project drafts survive Close/Cancel and a page relaunch", async ({ page }) => {
-  await page.getByRole("button", { name: "Actions", exact: true }).click(); await page.getByRole("button", { name: "New Card", exact: true }).click(); await title(page).fill("Retained new Card"); await description(page).fill("Exact new Card source\n"); await page.getByRole("button", { name: /Close Card/ }).click();
+  await page.getByRole("button", { name: "Actions", exact: true }).click(); await page.getByRole("button", { name: "New Card", exact: true }).click(); await title(page).fill("Retained new Card"); await editMarkdown(page, { body: "Exact new Card source\n" }); await showDocument(page); await page.getByRole("button", { name: /Close Card/ }).click();
   await page.getByRole("button", { name: "Actions", exact: true }).click(); await page.getByRole("button", { name: "New Project", exact: true }).click(); await page.getByLabel("Name", { exact: true }).fill("Retained new Project"); await page.getByRole("button", { name: "Cancel", exact: true }).click(); await page.reload();
   await page.getByRole("button", { name: "Actions", exact: true }).click(); await page.getByRole("button", { name: "New Project", exact: true }).click(); await expect(page.getByLabel("Name", { exact: true })).toHaveValue("Retained new Project"); await page.getByRole("button", { name: "Cancel", exact: true }).click();
-  await page.getByRole("button", { name: "Actions", exact: true }).click(); await page.getByRole("button", { name: "New Card", exact: true }).click(); await expect(title(page)).toHaveValue("Retained new Card"); await expect(description(page)).toHaveValue("Exact new Card source\n");
+  await page.getByRole("button", { name: "Actions", exact: true }).click(); await page.getByRole("button", { name: "New Card", exact: true }).click(); await expect(title(page)).toHaveValue("Retained new Card"); expect((await readMarkdown(page)).body).toBe("Exact new Card source\n"); await showDocument(page);
   expect((await readSeededProject(harness, seed.projectId)).cards.some(card => card.title === "Retained new Card")).toBe(false);
 });
 
@@ -201,13 +202,13 @@ for (const route of ["sign-out", "401"] as const) test(`SI-015..017: ${route} hi
   if (route === "401") await page.unroute("**/api/projects");
   // The same process may recover failed-write memory only after this owner is verified again.
   await page.getByLabel("Owner key").fill(harness.ownerKey); await page.getByRole("button", { name: "Open workspace", exact: true }).click();
-  await openCard(page, seed.cards.desktopDraft.title); await expect(description(page)).toHaveValue("Latest private memory source");
+  await openCard(page, seed.cards.desktopDraft.title); await expect(description(page)).toHaveText("Latest private memory source");
   expect((await stored()).body).toBe(seed.cards.desktopDraft.body);
 });
 
 test("SI-010: committed POST followed by 408 retains frozen payload/key even after the visible text changes", async ({ page }) => {
   await page.getByRole("button", { name: "Actions", exact: true }).click(); await page.getByRole("button", { name: "New Card", exact: true }).click();
-  await title(page).fill("Frozen timeout creation"); await description(page).fill("Frozen timeout source\n");
+  await title(page).fill("Frozen timeout creation"); await editMarkdown(page, { body: "Frozen timeout source\n" }); await showDocument(page);
   const attempts: Array<{ body: unknown; key: string | undefined }> = []; let timeout = true;
   await page.route(`**/api/projects/${seed.projectId}/cards`, async route => {
     if (route.request().method() !== "POST") return route.continue();
@@ -235,7 +236,7 @@ test("SI-009: a PATCH 409 preserves the actual per-field choices computed by the
   });
   await save(page).click(); await expect(page.getByRole("button", { name: "Keep draft", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Use saved", exact: true })).toBeVisible();
-  await expect(page.getByLabel("Next action", { exact: true })).toHaveValue("Independent external action");
+  expect((await readMarkdown(page)).nextAction).toBe("Independent external action"); await showDocument(page);
   await page.getByRole("button", { name: "Keep draft", exact: true }).click(); await save(page).click();
   await expect(page.getByText("Card updated", { exact: true })).toBeVisible(); expect((await stored()).title).toBe("My choice after a race");
 });
@@ -250,7 +251,7 @@ test("SI-011: an unknown text Save cannot be consumed as a Move on the same Card
     if (lose) { lose = false; await route.fetch(); await route.abort("failed"); } else await route.continue();
   });
   await save(page).click(); await expect(page.getByText("Card was not saved", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Move…", exact: true }).click(); await page.getByRole("button", { name: "Move to Doing", exact: true }).click();
+  await page.getByRole("button", { name: /^Move from / }).click(); await page.getByRole("button", { name: "Move to Doing", exact: true }).click();
   await expect(page.getByText("Card was not moved", { exact: true })).toBeVisible(); expect(writes).toHaveLength(1); expect((await stored()).columnId).toBe("next");
   await page.getByRole("button", { name: "Read back original change", exact: true }).click();
   await expect(page.getByText("Saved state observed", { exact: true })).toBeVisible();
@@ -267,7 +268,7 @@ test("SI-005,011: an unknown Move cannot be replayed or labeled as a text Save",
     writes.push(route.request().postDataJSON());
     if (lose) { lose = false; await route.fetch(); await route.abort("failed"); } else await route.continue();
   });
-  await page.getByRole("button", { name: "Move…", exact: true }).click(); await page.getByRole("button", { name: "Move to Done", exact: true }).click();
+  await page.getByRole("button", { name: /^Move from / }).click(); await page.getByRole("button", { name: "Move to Done", exact: true }).click();
   await expect(page.getByText("Move outcome unconfirmed", { exact: true })).toBeVisible();
   await save(page).click(); await expect(page.getByText("Earlier change needs review", { exact: true })).toBeVisible();
   expect(writes).toEqual([{ columnId: "done" }]); expect((await stored()).title).toBe(seed.cards.desktopDraft.title);

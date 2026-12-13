@@ -301,6 +301,52 @@ test("the skill helper creates, clears, and filters card handoff fields without 
   }
 });
 
+test("the CLI round-trips exact Card Markdown and keeps state actions independent", async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "kanban-cli-document-"));
+  const repository = path.join(directory, "repo");
+  await fs.mkdir(path.join(repository, ".git"), { recursive: true });
+  const env = cleanEnv({ KANBAN_CARDS_CONFIG_DIR: path.join(directory, "connection") });
+  const options = { env, cwd: repository };
+  const app = createApp({ dataPath: path.join(directory, "board.json"), apiToken: "test-owner", requireDatabase: false });
+  const server = createServer(app);
+  try {
+    await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
+    await runCli(["setup", "--url", `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`, "--token-stdin"], { ...options, input: "test-owner" });
+    const run = async (args: string[], input?: string) => JSON.parse((await runCli(args, { ...options, input })).stdout);
+    const { project } = await run(["create-project", "--name", "Document test", "--columns", '[{"id":"doing","name":"Doing"},{"id":"review","name":"Review"}]', "--review-column", "review"]);
+    await run(["bind", "--project", project.id]);
+    assert.ok((await run(["contracts"])).contracts.some((c: { id: string }) => c.id === "handoff@1"));
+    const source = "---\nteam: Release\nnext_action: Check the links\n---\n# Prepare release notes\n\nNotes with a hard break  \nmore.";
+    let { card } = await run(["create-card", "--document-file", "-", "--contract", "handoff@1"], source);
+    const idArgs = ["--card", card.id];
+    const file = path.join(directory, "edit.md");
+    const info = await run(["export-card", ...idArgs, "--out", file]);
+    assert.deepEqual([info.version, info.contractId], [card.version, "handoff@1"]);
+    assert.equal(await fs.readFile(file, "utf8"), source);
+    assert.equal((await runCli(["export-card", ...idArgs], options)).stdout, source);
+    await assert.rejects(run(["move-card", ...idArgs, "--version", String(card.version), "--column", "review"]), /"field":"acceptance_checks"/);
+    const revised = source + "\n\n## Acceptance checks\n\n- Links open.\n";
+    await fs.writeFile(file, revised);
+    ({ card } = await run(["update-card", ...idArgs, "--version", String(info.version), "--document-file", file]));
+    assert.equal(card.columnId, "doing");
+    await assert.rejects(run(["update-card", ...idArgs, "--version", String(info.version), "--document-file", file]), /currentVersion|version conflict/i);
+    ({ card } = await run(["block-card", ...idArgs, "--version", String(card.version)]));
+    assert.equal(card.blocked, true);
+    assert.equal(card.document, revised);
+    ({ card } = await run(["unblock-card", ...idArgs, "--version", String(card.version)]));
+    ({ card } = await run(["move-card", ...idArgs, "--version", String(card.version), "--column", "review"]));
+    const board = await run(["team", "--team", "Release"]);
+    assert.equal(board.projects[0].cards[0].id, card.id);
+    assert.equal(board.projects[0].cards[0].columnId, "review");
+    assert.deepEqual((await run(["teams"])).teams, ["Release"]);
+    assert.equal((await run(["card", ...idArgs])).card.document, revised);
+    await assert.rejects(run(["update-card", ...idArgs, "--version", String(card.version), "--document-file", file, "--title", "Conflicting title"]), /cannot be combined/);
+  } finally {
+    if (server.listening) await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
 function runCli(
   args: string[],
   options: { cwd: string; env: NodeJS.ProcessEnv; input?: string }

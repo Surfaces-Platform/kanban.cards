@@ -1,5 +1,6 @@
 /// <reference lib="dom" />
 
+import { openCardMenu } from "./support/document-editor";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import fs from "node:fs/promises";
@@ -539,6 +540,7 @@ test("a signed-out tenant Comment link survives the real passkey round trip", as
     await page.getByRole("button", { name: "New Card", exact: true }).click();
     await page.getByLabel("Title", { exact: true }).fill("Permalink Card");
     await page.locator("form[data-form='card']").getByRole("button", { name: "Create Card", exact: true }).click();
+    await openCardMenu(page);
     await expect(page.getByRole("button", { name: "Copy Card link", exact: true })).toBeVisible();
     await page.getByLabel("Add Comment", { exact: true }).fill("Return to this exact Comment");
     await page.getByRole("button", { name: "Add Comment", exact: true }).click();

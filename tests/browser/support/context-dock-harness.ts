@@ -26,6 +26,10 @@ export type SeedCardName =
   | "staleRetry";
 
 export interface BrowserCard {
+  document: string;
+  blocked: boolean;
+  team: string;
+  contractId: string;
   id: string;
   title: string;
   body: string;
@@ -181,7 +185,7 @@ export function cardButton(page: Page, title: string): Locator {
 
 export async function openCard(page: Page, title: string): Promise<void> {
   await cardButton(page, title).click();
-  await expect(page.getByRole("tab", { name: "Card", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("article", { name: "Card document", exact: true })).toBeVisible();
   await expect(page.getByLabel("Title", { exact: true })).toBeFocused();
 }
 

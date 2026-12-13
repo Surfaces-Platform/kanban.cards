@@ -19,6 +19,7 @@ import {
   type SeededWorkspace
 } from "./support/context-dock-harness";
 
+import { cardAction, editMarkdown, showDocument, openCardMenu, openMarkdownSource } from "./support/document-editor";
 let harness: BrowserHarness;
 let seed: SeededWorkspace;
 
@@ -89,18 +90,18 @@ test("desktop opens an adjacent Card inspector, saves explicitly, and restores s
   const savedBody = "Stored desktop body — explicit browser save";
   await page.getByLabel("Description", { exact: true }).fill(savedBody);
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await page.getByRole("tab", { name: "Activity", exact: true }).click();
-  await expect(page.getByRole("tab", { name: "Activity", exact: true })).toHaveAttribute("aria-selected", "true");
+  await cardAction(page, "Activity");
+  await expect(page.getByRole("region", { name: "Card activity" })).toBeVisible();
   await expect.poll(async () => {
     const stored = await readSeededProject(harness, seed.projectId);
     return stored.cards.find((card) => card.id === seed.cards.desktopDraft.id)?.body;
   }).toBe(savedBody);
-  await page.getByRole("tab", { name: "Card", exact: true }).click();
+  await showDocument(page);
   await page.getByRole("button", { name: "Close Card and return to Next" }).click();
   await expect(cardButton(page, seed.cards.desktopDraft.title)).toBeFocused();
 
   await cardButton(page, seed.cards.desktopDraft.title).click();
-  await expect(page.getByLabel("Description", { exact: true })).toHaveValue(savedBody);
+  await expect(page.getByLabel("Description", { exact: true })).toHaveText(savedBody);
   await page.getByRole("button", { name: "Close Card and return to Next" }).click();
   await expect(cardButton(page, seed.cards.desktopDraft.title)).toBeFocused();
 
@@ -112,68 +113,60 @@ test("desktop opens an adjacent Card inspector, saves explicitly, and restores s
   expectNoUnexpectedBrowserErrors(errors);
 });
 
-test("Markdown source survives Preview, Create, explicit Save, Card views, and API reads without duplicate writes", async ({ page }) => {
+test("Rendered editing preserves unseen Markdown through Create, explicit Save, Activity, and reopening", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
   const errors = monitorBrowserErrors(page);
   await authenticate(page, harness);
-
   const title = "Markdown lifecycle proof";
-  const createdSource = "    indented code\n\n# Lifecycle\n\nLine with hard break  \nNext line\n";
-  const requests: Array<{ method: string; body: Record<string, unknown> }> = [];
-  page.on("request", (request) => {
-    const pathname = new URL(request.url()).pathname;
-    if (!pathname.startsWith(`/api/projects/${seed.projectId}/cards`)) return;
-    if (request.method() !== "POST" && request.method() !== "PATCH") return;
-    requests.push({ method: request.method(), body: request.postDataJSON() as Record<string, unknown> });
+  const raw = [
+    "---", "# retain this comment", "team: Studio", "extension: [one, two]", "---",
+    "# " + title, "", "    indented code", "", "## Lifecycle", "", "Edit this paragraph", "",
+    "Line with hard break  ", "Next line", "", "[definition]: https://example.com", ""
+  ].join("\n");
+  const writes: Array<{ method: string; body: Record<string, unknown> }> = [];
+  page.on("request", request => {
+    if (new URL(request.url()).pathname.startsWith(`/api/projects/${seed.projectId}/cards`) && ["POST","PATCH"].includes(request.method())) {
+      writes.push({method:request.method(), body:request.postDataJSON()});
+    }
   });
-
   await page.getByRole("button", { name: "Actions", exact: true }).click();
   await page.getByRole("button", { name: "New Card", exact: true }).click();
-  await page.getByLabel("Title", { exact: true }).fill(title);
-  const description = page.getByLabel("Description", { exact: true });
-  await description.fill(createdSource);
-  await page.getByRole("tab", { name: "Preview", exact: true }).click();
-  await expect(page.getByRole("tabpanel", { name: "Preview", exact: true }).getByRole("heading", { name: "Lifecycle" })).toBeVisible();
-  await expect(description).toHaveValue(createdSource);
+  const body = page.getByRole("textbox", {name:"Description"});
+  await expect(body).toHaveAttribute("contenteditable","true");
+  await expect(page.getByLabel("Markdown source")).toHaveCount(0);
+  await (await openMarkdownSource(page)).fill(raw);
+  await showDocument(page);
+  await expect(body.getByRole("heading", {name:"Lifecycle"})).toBeVisible();
+  await expect(page.getByRole("complementary")).not.toContainText("extension: [one, two]");
   await page.getByRole("complementary").getByRole("button", { name: "Create Card", exact: true }).click();
-  await expect(page.locator("#toast-region").getByText("Card created", { exact: true })).toBeVisible();
-
-  let stored = await readSeededProject(harness, seed.projectId);
-  const created = stored.cards.find((card) => card.title === title);
-  expect(created?.body).toBe(createdSource);
-  expect(requests.filter((request) => request.method === "POST" && request.body.title === title)).toHaveLength(1);
-
-  await page.getByRole("tab", { name: "Write", exact: true }).click();
-  await expect(description).toHaveValue(createdSource);
-  const updatedSource = `${createdSource}\n## Updated\n\nTrailing source space  \n`;
-  await description.fill(updatedSource);
-  await page.getByRole("tab", { name: "Preview", exact: true }).click();
-  await page.getByRole("button", { name: "Save", exact: true }).click();
-  await expect.poll(async () => {
-    stored = await readSeededProject(harness, seed.projectId);
-    return stored.cards.find((card) => card.id === created?.id)?.body;
-  }).toBe(updatedSource);
-  expect(requests.filter((request) => request.method === "PATCH" && request.body.body === updatedSource)).toHaveLength(1);
-  await expect(page.getByText("Draft retained", { exact: true })).toHaveCount(0);
-
-  await page.getByRole("tab", { name: "Activity", exact: true }).click();
-  await page.getByRole("tab", { name: "Card", exact: true }).click();
-  await expect(page.getByRole("tab", { name: "Preview", exact: true })).toHaveAttribute("aria-selected", "true");
-  await page.getByRole("button", { name: "Close Card and return to Next" }).click();
-  await cardButton(page, title).click();
-  const writeTab = page.getByRole("tab", { name: "Write", exact: true });
-  const previewTab = page.getByRole("tab", { name: "Preview", exact: true });
-  await expect(writeTab).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByLabel("Description", { exact: true })).toHaveValue(updatedSource);
-  await writeTab.focus();
+  await expect(page.getByText("Card created", {exact:true})).toBeVisible();
+  expect(writes).toEqual([{method:"POST",body:{document:raw,columnId:"next"}}]);
+  const paragraph = body.getByText("Edit this paragraph",{exact:true});
+  await paragraph.click();
   await page.keyboard.press("End");
-  await expect(previewTab).toBeFocused();
-  await expect(previewTab).toHaveAttribute("aria-selected", "true");
-  await page.keyboard.press("ArrowLeft");
-  await expect(writeTab).toBeFocused();
-  await expect(writeTab).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.type(" in place");
+  await page.keyboard.press("Control+z");
+  await expect(paragraph).toBeVisible();
+  await page.keyboard.press("Control+Shift+z");
+  await expect(body.getByText("Edit this paragraph in place",{exact:true})).toBeVisible();
+  const edited = raw.replace("Edit this paragraph","Edit this paragraph in place");
+  await cardAction(page,"Activity");
+  await showDocument(page);
+  expect(writes).toHaveLength(1);
+  expect(await (await openMarkdownSource(page)).inputValue()).toBe(edited);
+  await showDocument(page);
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText("Card updated", {exact:true})).toBeVisible();
+  expect(writes[1]).toEqual({method:"PATCH",body:{document:edited}});
+  expect(writes).toHaveLength(2);
+  const stored = await readSeededProject(harness,seed.projectId);
+  expect(stored.cards.find(card => card.title === title)?.document).toBe(edited);
+  await page.getByRole("button", { name: /Close Card/ }).click();
+  await openCard(page,title);
+  await expect(body.getByRole("heading", {name:"Lifecycle"})).toBeVisible();
+  await expect(page.getByRole("textbox", {name:"Title"})).toBeFocused();
   await page.keyboard.press("Tab");
-  await expect(page.getByLabel("Description", { exact: true })).toBeFocused();
+  await expect(body).toBeFocused();
   expectNoUnexpectedBrowserErrors(errors);
 });
 
@@ -195,11 +188,7 @@ test("retained drafts leave Card-local recovery cues instead of a workspace bann
   const draftSource = "Unsaved source returns when this Card reopens.";
   const description = page.getByLabel("Description", { exact: true });
   const closeCard = page.getByRole("button", { name: "Close Card and return to Next" });
-  await closeCard.focus();
-  await description.evaluate((control, value) => {
-    (control as HTMLTextAreaElement).value = value;
-    control.dispatchEvent(new Event("input", { bubbles: true }));
-  }, draftSource);
+  await description.fill(draftSource);
   await closeCard.click();
 
   const toastRegion = page.locator("#toast-region");
@@ -213,9 +202,9 @@ test("retained drafts leave Card-local recovery cues instead of a workspace bann
   await expect(draftCard.locator(".card-draft-state")).toHaveText("Draft retained");
 
   await openCard(page, title);
-  await expect(page.locator(".draft-retained-note").getByText("Draft retained", { exact: true })).toBeVisible();
+  await expect(page.getByText("Local draft", { exact: true })).toBeVisible();
   await expect(page.locator(".card-status")).toHaveCount(0);
-  await expect(page.getByLabel("Description", { exact: true })).toHaveValue(draftSource);
+  await expect(page.getByLabel("Description", { exact: true })).toHaveText(draftSource);
 
   const savedSource = "Autosaved source clears the retained-draft cue.";
   await page.getByLabel("Description", { exact: true }).fill(savedSource);
@@ -227,7 +216,7 @@ test("retained drafts leave Card-local recovery cues instead of a workspace bann
     return stored.cards.find((card) => card.title === title)?.body;
   }).toBe(savedSource);
   await expect(draftCard.locator(".card-draft-state")).toHaveCount(0);
-  await expect(page.locator(".draft-retained-note")).toHaveCount(0);
+  await expect(page.locator(".document-draft-state")).toHaveCount(0);
   await expect(titleField).toBeFocused();
   expectNoUnexpectedBrowserErrors(errors);
 });
@@ -256,29 +245,26 @@ test("Markdown summaries and recovery states stay plain and contained at narrow 
   await openCard(page, title);
   const description = page.getByLabel("Description", { exact: true });
   await description.fill("");
-  await page.getByRole("tab", { name: "Preview", exact: true }).click();
-  await expect(page.getByText("Nothing to preview.", { exact: true })).toBeVisible();
+  await expect(description).toHaveText("");
 
   const longToken = "UnbrokenMarkdownCodeToken".repeat(24);
   const longUrl = `https://example.com/${"long-path-segment".repeat(24)}`;
   const longSource = `# Wide content\n\n*Emphasis* and **strong text**\n\n- Unordered item\n\n1. Ordered item\n\n> Quoted context\n\n[Long destination](${longUrl})\n\n[Unsafe script](javascript:alert(1))\n\n[Unsafe data](data:text/html,unsafe)\n\nInline \`code\`\n\n\`\`\`text\n${longToken}\n\`\`\`\n\n---\n\n![remote image](${longUrl}.png)\n\n<script>window.__markdownExecuted = true</script>`;
-  await page.getByRole("tab", { name: "Write", exact: true }).click();
-  await description.fill(longSource);
-  await page.getByRole("tab", { name: "Preview", exact: true }).click();
-  const safeLink = page.getByRole("link", { name: "Long destination (opens in new tab)", exact: true });
+  await editMarkdown(page,{body:longSource});
+  await showDocument(page);
+  const safeLink = description.getByRole("link", { name: "Long destination", exact: true });
   await expect(safeLink).toHaveAttribute("rel", "noopener noreferrer");
   await expect(safeLink).toHaveAttribute("target", "_blank");
-  await expect(page.locator("#description-preview-panel a")).toHaveCount(1);
-  await expect(page.getByText("Unsafe script", { exact: true })).toBeVisible();
-  await expect(page.getByText("Unsafe data", { exact: true })).toBeVisible();
-  await expect(page.locator("#description-preview-panel strong")).toHaveText("strong text");
-  await expect(page.locator("#description-preview-panel em")).toHaveText("Emphasis");
-  await expect(page.locator("#description-preview-panel blockquote")).toContainText("Quoted context");
-  await expect(page.locator("#description-preview-panel ul li")).toHaveText("Unordered item");
-  await expect(page.locator("#description-preview-panel ol li")).toHaveText("Ordered item");
-  await expect(page.locator("#description-preview-panel hr")).toHaveCount(1);
-  await expect(page.locator("#description-preview-panel img")).toHaveCount(0);
-  await expect(page.locator("#description-preview-panel script, #description-preview-panel style, #description-preview-panel iframe")).toHaveCount(0);
+  await expect(description.locator("a")).toHaveCount(1);
+  await expect(description).toContainText("Unsafe script");
+  await expect(description).toContainText("Unsafe data");
+  await expect(description.locator("strong")).toHaveText("strong text");
+  await expect(description.locator("em")).toHaveText("Emphasis");
+  await expect(description.locator("blockquote")).toContainText("Quoted context");
+  await expect(description.locator("ul li")).toHaveText("Unordered item");
+  await expect(description.locator("ol li")).toHaveText("Ordered item");
+  await expect(description.locator("hr")).toHaveCount(1);
+  await expect(description.locator("img[src], script, style, iframe")).toHaveCount(0);
   await expect(page.getByText("Image not shown: remote image", { exact: true })).toBeVisible();
   expect(await page.evaluate(() => (window as Window & { __markdownExecuted?: boolean }).__markdownExecuted)).toBeUndefined();
   expect(externalRequests).toEqual([]);
@@ -292,7 +278,7 @@ test("Markdown summaries and recovery states stay plain and contained at narrow 
   await expectNoHorizontalOverflow(page, "390px Markdown Preview");
   await page.setViewportSize({ width: 320, height: 720 });
   await expectNoHorizontalOverflow(page, "320px Markdown Preview");
-  const codeMetrics = await page.locator("#description-preview-panel pre").evaluate((element) => ({
+  const codeMetrics = await description.locator("pre").evaluate((element) => ({
     clientWidth: element.clientWidth,
     overflowX: window.getComputedStyle(element).overflowX,
     scrollWidth: element.scrollWidth
@@ -300,9 +286,9 @@ test("Markdown summaries and recovery states stay plain and contained at narrow 
   expect(codeMetrics.overflowX).toBe("auto");
   expect(codeMetrics.scrollWidth).toBeGreaterThan(codeMetrics.clientWidth);
 
-  await page.getByRole("tab", { name: "Write", exact: true }).click();
   const draftSource = "# Browser draft\n\n<script>draft must remain source</script>";
-  await description.fill(draftSource);
+  await editMarkdown(page, { body: draftSource });
+  await showDocument(page);
   const beforeConflict = await readSeededProject(harness, seed.projectId);
   const current = beforeConflict.cards.find((card) => card.id === created.card.id)!;
   const storedSource = `# Stored source\n\n<img src="${longUrl}.png" onerror="alert(1)">`;
@@ -310,8 +296,8 @@ test("Markdown summaries and recovery states stay plain and contained at narrow 
   await page.getByRole("button", { name: "Save", exact: true }).click();
 
   await expect(page.getByRole("heading", { name: "The stored Card changed" })).toBeVisible();
-  await expect(page.getByLabel("Description", { exact: true })).toHaveValue(draftSource);
-  await expect(page.getByRole("tab", { name: "Preview", exact: true })).toBeDisabled();
+  await expect(description.getByRole("heading", {name:"Browser draft"})).toBeVisible();
+  await expect(page.getByRole("button", {name:"Save",exact:true})).toHaveCount(0);
   await expect(page.locator(".stale-review")).toContainText(storedSource);
   await expect(page.locator(".stale-review img, .stale-review script, .stale-review h1")).toHaveCount(0);
   await expectNoHorizontalOverflow(page, "320px Markdown stale recovery");
@@ -325,7 +311,7 @@ test("desktop exposes an explicit Move chooser and a visible new-Card destinatio
 
   await openCard(page, seed.cards.desktopDraft.title);
   await expect(page.getByLabel("Create in", { exact: true })).toHaveCount(0);
-  const move = page.getByRole("button", { name: "Move…", exact: true });
+  const move = page.getByRole("button", { name: /^Move from / });
   await expect(move).toHaveAttribute("aria-expanded", "false");
 
   const patchBodies: Array<Record<string, unknown>> = [];
@@ -357,7 +343,7 @@ test("desktop exposes an explicit Move chooser and a visible new-Card destinatio
   await page.getByRole("button", { name: "Move to Doing", exact: true }).click();
   await expect(page.locator("body")).toHaveAttribute("data-state", "saving");
   await expect(page.locator("#card-status")).toBeFocused();
-  await expect(page.getByRole("button", { name: "Move…", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: /^Move from / })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Close Card and return to Next" })).toBeDisabled();
   await expect.poll(() => patchBodies.length).toBe(1);
   await expect(page.getByText("Moving Card", { exact: true })).toBeVisible();
@@ -371,12 +357,13 @@ test("desktop exposes an explicit Move chooser and a visible new-Card destinatio
     const card = stored.cards.find((candidate) => candidate.id === seed.cards.desktopDraft.id);
     return { body: card?.body, columnId: card?.columnId };
   }).toEqual({ body: savedBodyBeforeMove, columnId: "doing" });
-  await expect(page.getByLabel("Description", { exact: true })).toHaveValue(sequencedBody);
+  await expect(page.getByLabel("Description", { exact: true })).toHaveText(sequencedBody);
   expect(Object.hasOwn(patchBodies[0] || {}, "body")).toBe(false);
   expect(patchBodies.at(-1)).toEqual({ columnId: "doing" });
 
-  await page.getByRole("tab", { name: "Activity", exact: true }).click();
+  await cardAction(page, "Activity");
   await expect(page.getByText(`Moved ${seed.cards.desktopDraft.title}.`, { exact: true })).toBeVisible();
+  await showDocument(page);
   await page.getByRole("button", { name: "Close Card and return to Doing" }).click();
   await expect(cardButton(page, seed.cards.desktopDraft.title)).toBeFocused();
 
@@ -404,15 +391,16 @@ test("success confirmation never covers visible Card actions at desktop or narro
     await page.clock.install();
     await openCard(page, geometrySeed.cards.archive.title);
 
-    await page.getByRole("button", { name: "Move…", exact: true }).click();
+    await page.getByRole("button", { name: /^Move from / }).click();
     await page.getByRole("button", { name: "Move to Done", exact: true }).click();
 
     const toast = page.locator("#toast-region .toast.jk-status[data-kind='receipt']");
     const archive = page.getByRole("button", { name: "Archive", exact: true });
-    const move = page.getByRole("button", { name: "Move…", exact: true });
+    const move = page.getByRole("button", { name: /^Move from / });
     const close = page.getByRole("button", { name: "Close Card and return to Done", exact: true });
     await expect(page.locator("#toast-region").getByText("Card moved", { exact: true })).toBeVisible();
 
+    await openCardMenu(page);
     await archive.scrollIntoViewIfNeeded();
     for (const control of [archive, move, close]) await expect(control).toBeVisible();
     await expectNoOverlap(toast, archive, "desktop Archive");
@@ -467,7 +455,7 @@ test("desktop Move keeps every stored destination reachable in a many-Column Pro
     await signInToWorkspace(page, manyColumnHarness);
     await expect(page.getByRole("heading", { name: "Many destination Project", exact: true })).toBeVisible();
     await openCard(page, "Reach the final Column");
-    await page.getByRole("button", { name: "Move…", exact: true }).click();
+    await page.getByRole("button", { name: /^Move from / }).click();
 
     const panel = page.locator("#move-card-panel");
     await expect(panel).toBeVisible();
@@ -506,12 +494,12 @@ test("Move keeps an unsaved Card text draft local until explicit Save", async ({
   const before = await readSeededProject(harness, seed.projectId);
   const original = before.cards.find(card => card.id === seed.cards.privacy.id)!;
   await page.getByLabel("Description", { exact: true }).fill("Text draft survives an independent Move");
-  await page.getByRole("button", { name: "Move…", exact: true }).click();
+  await page.getByRole("button", { name: /^Move from / }).click();
   await page.getByRole("button", { name: "Move to Doing", exact: true }).click();
   await expect(page.getByRole("button", { name: "Close Card and return to Doing" })).toBeVisible();
   const moved = (await readSeededProject(harness, seed.projectId)).cards.find(card => card.id === original.id)!;
   expect(moved.body).toBe(original.body);
-  await expect(page.getByLabel("Description", { exact: true })).toHaveValue("Text draft survives an independent Move");
+  await expect(page.getByLabel("Description", { exact: true })).toHaveText("Text draft survives an independent Move");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByText("Card updated", { exact: true })).toBeVisible();
   const saved = (await readSeededProject(harness, seed.projectId)).cards.find(card => card.id === original.id)!;
@@ -537,13 +525,13 @@ test("390px mobile presents a full-height Card view, saves explicitly, and resto
   const mobileBody = "Stored mobile body — explicit mobile save";
   await page.getByLabel("Description", { exact: true }).fill(mobileBody);
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await page.getByRole("tab", { name: "Activity", exact: true }).click();
+  await cardAction(page, "Activity");
   await expect.poll(async () => {
     const stored = await readSeededProject(harness, seed.projectId);
     return stored.cards.find((card) => card.id === seed.cards.mobileAutosave.id)?.body;
   }).toBe(mobileBody);
-  await page.getByRole("tab", { name: "Card", exact: true }).click();
-  await expect(page.getByLabel("Description", { exact: true })).toHaveValue(mobileBody);
+  await showDocument(page);
+  await expect(page.getByLabel("Description", { exact: true })).toHaveText(mobileBody);
   await expectNoHorizontalOverflow(page, "390px mobile Card view");
 
   await page.getByRole("button", { name: "Close Card and return to Next" }).click();
@@ -560,7 +548,7 @@ test("390px mobile uses the same explicit Move command and returns to the destin
   await authenticate(page, harness);
 
   await openCard(page, seed.cards.mobileAutosave.title);
-  const move = page.getByRole("button", { name: "Move…", exact: true });
+  const move = page.getByRole("button", { name: /^Move from / });
   await expect(move).toBeVisible();
   await move.click();
   const panel = page.locator("#move-card-panel");
@@ -643,7 +631,7 @@ test("a stale move preserves only the requested destination for explicit retry o
     if (request.method() !== "PATCH" || !request.url().endsWith(`/cards/${seed.cards.moveConflict.id}`)) return;
     moveBodies.push(request.postDataJSON() as Record<string, unknown>);
   });
-  await page.getByRole("button", { name: "Move…", exact: true }).click();
+  await page.getByRole("button", { name: /^Move from / }).click();
   const before = await readSeededProject(harness, seed.projectId);
   const current = before.cards.find((card) => card.id === seed.cards.moveConflict.id)!;
   await updateSeededCard(harness, seed.projectId, current.id, current.version, { body: "Stored API body must survive move retry" });
@@ -651,19 +639,15 @@ test("a stale move preserves only the requested destination for explicit retry o
 
   await expect(page.locator("body")).toHaveAttribute("data-state", "stale");
   await expect(page.getByRole("heading", { name: "The stored Card moved or changed" })).toBeFocused();
-  await expect(page.getByRole("tab", { name: "Activity", exact: true })).toBeDisabled();
-  await page.getByRole("tab", { name: "Activity", exact: true }).dispatchEvent("click");
-  await expect(page.getByRole("heading", { name: "The stored Card moved or changed" })).toBeVisible();
-  const cardTab = page.getByRole("tab", { name: "Card", exact: true });
-  await cardTab.focus();
-  await page.keyboard.press("ArrowRight");
-  await expect(cardTab).toHaveAttribute("aria-selected", "true");
-  await expect(cardTab).toBeFocused();
+  await openCardMenu(page);
+  await expect(page.getByRole("button", {name:"Activity",exact:true})).toBeDisabled();
+  await page.getByRole("button", {name:"Activity",exact:true}).dispatchEvent("click");
   await expect(page.getByRole("heading", { name: "The stored Card moved or changed" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Retry move to Doing", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Cancel move", exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Move…", exact: true })).toBeDisabled();
-  await expect(page.getByRole("button", { name: "Archive", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^Move from / })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Archive", exact: true })).toBeDisabled();
+  await openCardMenu(page);
 
   await page.getByRole("button", { name: "Retry move to Doing", exact: true }).click();
   await expect(page.locator("#toast-region").getByText("Card moved", { exact: true })).toBeVisible();
@@ -681,7 +665,7 @@ test("a Card archived during move preparation returns to a visible board outcome
   await authenticate(page, harness);
   await openCard(page, seed.cards.moveArchived.title);
 
-  await page.getByRole("button", { name: "Move…", exact: true }).click();
+  await page.getByRole("button", { name: /^Move from / }).click();
   const before = await readSeededProject(harness, seed.projectId);
   const current = before.cards.find((card) => card.id === seed.cards.moveArchived.id)!;
   await updateSeededCard(harness, seed.projectId, current.id, current.version, { archivedAt: new Date().toISOString() });
@@ -725,7 +709,7 @@ test("a committed move stays visible when its follow-up Refresh fails", async ({
     await route.continue();
   });
 
-  await page.getByRole("button", { name: "Move…", exact: true }).click();
+  await page.getByRole("button", { name: /^Move from / }).click();
   failNextProjectList = true;
   await page.getByRole("button", { name: "Move to Done", exact: true }).click();
   await expect(page.getByText("Card moved; refresh needed", { exact: true })).toBeVisible();
@@ -850,7 +834,7 @@ test("archive removes the active Card and Undo restores both resource and focus"
   await page.clock.install();
 
   await openCard(page, seed.cards.archive.title);
-  await page.getByRole("button", { name: "Archive", exact: true }).click();
+  await cardAction(page, "Archive");
   await expect(cardButton(page, seed.cards.archive.title)).toHaveCount(0);
   const undo = page.getByRole("button", { name: "Undo archive" });
   await expect(undo).toBeVisible();
@@ -893,7 +877,7 @@ test("sign-out hides private DOM during revocation and retains unsent drafts wit
     await expect(page.getByLabel("Owner key")).toBeVisible();
     expect((await context.cookies()).some(cookie => cookie.name === "kanban_cards_session")).toBe(false);
     await page.getByLabel("Owner key").fill(target.ownerKey); await page.getByRole("button", { name: "Open workspace", exact: true }).click();
-    await openCard(page, resource.cards.privacy.title); await expect(page.getByLabel("Description", { exact: true })).toHaveValue("Private local draft across sign-out");
+    await openCard(page, resource.cards.privacy.title); await expect(page.getByLabel("Description", { exact: true })).toHaveText("Private local draft across sign-out");
   } finally { await page.unrouteAll({ behavior: "wait" }); await target.stop(); }
 });
 
@@ -926,7 +910,7 @@ test("sign-out clears rendered, cookie, and local Project data before reauthenti
   await page.getByRole("button", { name: "Open workspace" }).click();
   await expect(page.getByRole("heading", { name: "Context Dock regression" })).toBeVisible();
   await openCard(page, seed.cards.privacy.title);
-  await expect(page.getByLabel("Description", { exact: true })).toHaveValue(seed.cards.privacy.body);
+  await expect(page.getByLabel("Description", { exact: true })).toHaveText(seed.cards.privacy.body);
   // Chromium can classify a successful bodyless 204 DELETE as aborted; cookie and privacy assertions gate the outcome above.
   expectNoUnexpectedBrowserErrors(errors, [/DELETE .*\/api\/session: net::ERR_ABORTED/i]);
 });

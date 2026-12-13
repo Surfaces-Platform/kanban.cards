@@ -1,5 +1,6 @@
 /// <reference lib="dom" />
 
+import { cardAction } from "./support/document-editor";
 import { expect, test, type Page } from "@playwright/test";
 
 import {
@@ -40,7 +41,7 @@ async function showActivity(page: Page, events: Array<Record<string, unknown>>):
   });
   await authenticate(page, harness);
   await openCard(page, seed.cards.desktopDraft.title);
-  await page.getByRole("tab", { name: "Activity", exact: true }).click();
+  await cardAction(page, "Activity");
 }
 
 function activityEvent(id: string, summary: string, actorFields: Record<string, unknown>, action = "card.updated"): Record<string, unknown> {

@@ -1,5 +1,6 @@
 /// <reference lib="dom" />
 
+import { cardAction } from "./support/document-editor";
 import { randomUUID } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
 
@@ -93,7 +94,7 @@ test("real Workspace, Project and Card feeds preserve actor names, archived cont
   await page.keyboard.press("Escape");
   await expect(page.getByRole("button", { name: "Actions", exact: true })).toBeFocused();
   await expect(page.getByLabel("Title", { exact: true })).toHaveValue("A retained local Card draft");
-  await page.getByRole("tab", { name: "Activity", exact: true }).click();
+  await cardAction(page, "Activity");
   await expect(page.locator("#activity-panel .activity-actor").filter({ hasText: `By ${labels[1]}` })).toHaveCount(1);
 });
 

@@ -278,3 +278,24 @@ test("object shells keep tenant data private and auth handoffs return only to lo
   assert.equal(entered.status, 303);
   assert.equal(entered.headers.get("location"), projectPath);
 }));
+
+test("a team board reads matching cards exclusively from its authenticated workspace", async () => fixture(async f => {
+  const hosts = ["mike.kanban.cards", "other.kanban.cards"];
+  const cookies = [f.tenantCookie, f.secondCookie];
+  const selected = [];
+  for (let i = 0; i < hosts.length; i++) {
+    const options = { method: "POST", origin: "https://" + hosts[i], cookie: cookies[i] };
+    const project = await f.request(hosts[i], "/api/projects", { ...options, body: { name: "Project " + i } });
+    assert.equal(project.status, 201);
+    const created = await f.request(hosts[i], "/api/projects/" + project.data.project.id + "/cards", { ...options, body: { document: "---\nteam: release\n---\n# Card " + i } });
+    assert.equal(created.status, 201);
+    selected.push(created.data.card.id);
+  }
+  for (let i = 0; i < hosts.length; i++) {
+    const result = await f.request(hosts[i], "/api/teams/release", { cookie: cookies[i] });
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.data.projects.flatMap((p: any) => p.cards.map((c: any) => c.id)), [selected[i]]);
+  }
+  assert.equal((await f.request(hosts[1], "/api/teams/release", { cookie: cookies[0] })).status, 401);
+  assert.equal((await f.request(hosts[0], "/api/teams/release?workspaceId=" + f.second.id, { cookie: cookies[0] })).status, 400);
+}));
