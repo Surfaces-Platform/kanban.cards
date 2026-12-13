@@ -41,11 +41,13 @@ for platform in ios macos; do
     destination="platform=iOS Simulator,id=$owned_simulator"
     sign_options=(CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=)
   fi
+  echo "Running $platform document handoff at $(date -u +%H:%M:%S)"
   xcodebuild -project "$platform/KanbanCards.xcodeproj" -scheme KanbanCards -configuration Debug \
       -destination "$destination" -derivedDataPath "$root/build-$platform" \
       -resultBundlePath "$runtime/$platform.xcresult" -parallel-testing-enabled NO \
       -collect-test-diagnostics never CODE_SIGNING_ALLOWED=YES "${sign_options[@]}" \
-      -only-testing:KanbanCardsTests/SharedServerHandoffTests test > "$runtime/$platform.log" 2>&1 || {
+      -only-testing:KanbanCardsTests/SharedServerHandoffTests test 2>&1 \
+      | tee "$runtime/$platform.log" | awk '/Test Suite|Test Case|TEST (SUCCEEDED|FAILED)|error:/ { print; fflush() }' || {
         tail -80 "$runtime/$platform.log"; exit 1;
       }
 done

@@ -32,6 +32,9 @@ final class CreationFlowTests: XCTestCase {
                 "Description should be available before optional metadata.")
             assertFieldFitsItsRow(kind.bodyID, in: app)
             if kind == .card {
+                let available = app.frame.maxY - app.navigationBars.firstMatch.frame.maxY
+                XCTAssertGreaterThan(bodyField(kind, in: app).frame.height, available / 2,
+                    "An open Card document should use most of the visible page.")
                 XCTAssertFalse(app.buttons["More details"].exists)
                 XCTAssertFalse(app.staticTexts["Next actor"].isHittable)
             }

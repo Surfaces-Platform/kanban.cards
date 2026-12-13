@@ -27,7 +27,7 @@ for (const file of swiftFiles) {
   const lines = (await fs.readFile(file, "utf8")).split("\n");
   lines.forEach((line, index) => {
     // The system text view lays out a tappable editing page in both native forms.
-    if (file === textEditor && (/^extension DocumentTextSurface: UIViewRepresentable \{$/.test(line) || /^\s*\.frame\(minHeight: \d+\)$/.test(line))) return;
+    if (file === textEditor && (/^extension DocumentTextSurface: UIViewRepresentable \{$/.test(line) || line.trim() === ".frame(height: documentHeight ?? 180)" || /^\s*\.frame\(minHeight: \d+\)$/.test(line))) return;
     if (forbidden.some(pattern => pattern.test(line))) failures.push(`${path.relative(process.cwd(), file)}:${index + 1}: prohibited custom or web UI path`);
   });
 }

@@ -1,6 +1,22 @@
 import SwiftUI
 import UIKit
 
+// A Form row proposes its own height to nested text views. Measure the visible
+// Form instead so the document uses the page and shrinks with the keyboard.
+struct CardDocumentViewport: ViewModifier {
+    @State private var editorHeight: CGFloat?
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.nativeCardDocumentHeight, editorHeight)
+            .onGeometryChange(for: CGFloat.self) { geometry in
+                let insets = geometry.safeAreaInsets
+                let available = geometry.size.height - insets.top - insets.bottom
+                return max(180, (available * 2 / 3).rounded())
+            } action: { editorHeight = $0 }
+    }
+}
+
 struct DirectCardForm: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -122,6 +138,7 @@ struct DirectCardForm: View {
                 Button("Refresh") { Task { await session.refresh() } }.disabled(session.busy || session.loadFailed)
             }
         }
+        .modifier(CardDocumentViewport())
         .onChange(of: session.findings) { _, next in
             if !next.isEmpty { scroll.scrollTo("card.findings", anchor: .top) }
         }

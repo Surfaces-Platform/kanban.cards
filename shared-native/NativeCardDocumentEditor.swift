@@ -8,6 +8,10 @@ private typealias DocumentColor = NSColor
 import UIKit
 private typealias DocumentFont = UIFont
 private typealias DocumentColor = UIColor
+
+extension EnvironmentValues {
+    @Entry var nativeCardDocumentHeight: CGFloat? = nil
+}
 #endif
 
 /// One native text surface for the card. The binding always contains its complete Markdown.
@@ -17,6 +21,9 @@ struct NativeCardDocumentEditor: View {
     var isEditable: Bool = true
     var focusLine: Int? = nil
     @Environment(\.isEnabled) private var enabled
+    #if os(iOS)
+    @Environment(\.nativeCardDocumentHeight) private var documentHeight
+    #endif
 
     init(document: Binding<String>, sourceMode: Bool, isEditable: Bool = true, focusLine: Int? = nil) {
         self._document = document
@@ -29,9 +36,10 @@ struct NativeCardDocumentEditor: View {
         DocumentTextSurface(document: $document, sourceMode: sourceMode,
                             editable: enabled && isEditable, focusLine: focusLine)
             #if os(iOS)
-            .containerRelativeFrame(.vertical, count: 3, span: 2, spacing: 0)
-            #endif
+            .frame(height: documentHeight ?? 180)
+            #else
             .frame(minHeight: 180)
+            #endif
     }
 }
 
@@ -94,6 +102,13 @@ private final class DocumentTextView: NSTextView {
 }
 #else
 private final class DocumentTextView: UITextView {
+    // UIKit computes editing and keyboard-focus traits as first responder changes.
+    // Adjust the read-only state without storing a snapshot of those system traits.
+    override var accessibilityTraits: UIAccessibilityTraits {
+        get { isEditable ? super.accessibilityTraits : super.accessibilityTraits.union(.notEnabled) }
+        set { super.accessibilityTraits = newValue }
+    }
+
     fileprivate let documentUndo = DocumentUndoManager()
     override var undoManager: UndoManager? { documentUndo }
     private var formatter: DocumentTextCoordinator? { delegate as? DocumentTextCoordinator }
@@ -209,15 +224,13 @@ private final class DocumentTextCoordinator: NSObject {
         }
         lastMode = host.sourceMode
         lastLine = host.focusLine
-        view.isEditable = host.editable
+        if view.isEditable != host.editable { view.isEditable = host.editable }
         #if os(macOS)
         view.setAccessibilityIdentifier(raw ? "card.source" : "card.document")
         view.setAccessibilityLabel(raw ? "Markdown source" : "Card document")
         #else
         view.accessibilityIdentifier = raw ? "card.source" : "card.document"
         view.accessibilityLabel = raw ? "Markdown source" : "Card document"
-        if host.editable { view.accessibilityTraits.remove(.notEnabled) }
-        else { view.accessibilityTraits.insert(.notEnabled) }
         view.autocapitalizationType = raw ? .none : .sentences
         view.autocorrectionType = raw ? .no : .default
         view.spellCheckingType = raw ? .no : .default

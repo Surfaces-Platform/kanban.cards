@@ -392,6 +392,7 @@ private struct CreationEditor<Payload: CreationPayload, Fields: View>: View {
                 }
             }
         }
+        .modifier(CardDocumentViewport())
         .onChange(of: findings) { _, next in
             if !next.isEmpty { scroll.scrollTo("creation.findings", anchor: .top) }
         }

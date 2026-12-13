@@ -53,9 +53,9 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npx playwright test --config tests/native-document-handoff/playwright.config.ts
 
-  mac-team-ui:
+  native-ui:
     runs-on: xcode-27
-    timeout-minutes: 15
+    timeout-minutes: 25
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.app/Contents/Developer
     steps:
@@ -89,11 +89,26 @@ jobs:
             CODE_SIGNING_ALLOWED=YES CODE_SIGN_ENTITLEMENTS= \
             -only-testing:KanbanCardsUITests/WorkspaceActivityTests/testTeamBoardEditsCanonicalCardAndRefreshesOnReturn \
             -only-testing:KanbanCardsUITests/NativeWindowWorkflowTests/testSI005MoveWithDirtyTitleThenExplicitSavePreservesNewColumn test
+      - name: Type into new and existing iPhone documents
+        run: |
+          id=$(xcrun simctl create "Card-typing-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            com.apple.CoreSimulator.SimDeviceType.iPhone-17 com.apple.CoreSimulator.SimRuntime.iOS-27-0)
+          trap 'xcrun simctl shutdown "$id" >/dev/null 2>&1 || true; xcrun simctl delete "$id"' EXIT
+          xcrun simctl boot "$id"
+          xcrun simctl bootstatus "$id" -b
+          xcodebuild -project ios/KanbanCards.xcodeproj -scheme KanbanCards \
+            -configuration Debug -destination "platform=iOS Simulator,id=$id" -derivedDataPath .local/iphone-ui \
+            -resultBundlePath .local/iphone-ui.xcresult -parallel-testing-enabled NO \
+            -collect-test-diagnostics never CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
+            -only-testing:KanbanCardsUITests/NativeWorkflowTests/testCreateProjectAndCard \
+            -only-testing:KanbanCardsUITests/NativeWorkflowTests/testSI001SI005DirectEditingExplicitSaveAndSeparateMove test
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: mac-team-ui-results
-          path: .local/mac-ui.xcresult
+          name: native-ui-results
+          path: |
+            .local/mac-ui.xcresult
+            .local/iphone-ui.xcresult
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 2
