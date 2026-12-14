@@ -22,7 +22,10 @@ enum DocumentEditorActions {
     static func action(_ title: String, in app: XCUIApplication) {
         let action = app.buttons[title].firstMatch
         if !action.exists || !action.isHittable {
-            // Existing cards have a named menu. Creation sheets use the system overflow.
+            // Let the creation sheet finish its keyboard transition before opening the system menu.
+            if app.buttons["creation.cancel"].exists && app.keyboards.firstMatch.exists {
+                dismissKeyboard(app.buttons["card.dismiss-keyboard"].firstMatch, in: app)
+            }
             let more = app.navigationBars.buttons.matching(NSPredicate(
                 format: "identifier IN %@ OR label IN %@", ["card.more", "OverflowBarButtonItem"], ["More", "More Actions"]
             )).firstMatch
