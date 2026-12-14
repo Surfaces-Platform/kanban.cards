@@ -69,6 +69,21 @@ final class CardContextMenuAndInlineEditTests: XCTestCase {
         attach(board, named: "Context Open reuses one editable Card window and keeps the board in place")
     }
 
+    func testTypingInWindowAutosavesToBoardWithoutSaveOrRefresh() throws {
+        let app = launch()
+        let board = board(in: app)
+        chooseContextAction("Open in New Window", for: homepage, in: board, app: app)
+        let window = cardWindow(homepage, in: app)
+        let title = "Autosaved while the editor stays open"
+        window.cardDocument.replaceCardTitle(with: title)
+        let updated = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            board.buttons["board.card.\(self.homepage)"].label.contains(title)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 5), .completed)
+        XCTAssertTrue(window.staticTexts["Saved to workspace"].waitForExistence(timeout: 5))
+        window.cardDocument.assertCardTitle(title)
+    }
+
     func testColumnContextOpenPreservesSelectedCardFiltersSearchAndDivider() throws {
         let app = launch()
         let board = board(in: app)
@@ -116,7 +131,7 @@ final class CardContextMenuAndInlineEditTests: XCTestCase {
     }
 
     func testCardStartsEditableSaveStaysAndRevertFitsTheNarrowPane() throws {
-        let app = launch()
+        let app = launch(longAutosaveDelay: true)
         let board = board(in: app)
         resize(board, toWidth: 1320)
         board.buttons["board.card.\(homepage)"].click()
@@ -246,7 +261,7 @@ final class CardContextMenuAndInlineEditTests: XCTestCase {
     }
 
     func testPaneAndWindowShareLiveDraftSaveAndRevertWithoutLeavingTheEditor() throws {
-        let app = launch()
+        let app = launch(longAutosaveDelay: true)
         let board = board(in: app)
         resize(board, toWidth: 1320)
         board.buttons["board.card.\(homepage)"].click()
@@ -290,7 +305,7 @@ final class CardContextMenuAndInlineEditTests: XCTestCase {
     }
 
     func testClosingAndRelaunchingRecoversTheOneSharedDraftInPaneAndWindow() throws {
-        let app = launch()
+        let app = launch(longAutosaveDelay: true)
         let board = board(in: app)
         chooseContextAction("Open in New Window", for: homepage, in: board, app: app)
         let separate = cardWindow(homepage, in: app)
@@ -309,7 +324,7 @@ final class CardContextMenuAndInlineEditTests: XCTestCase {
         app.terminate()
         runningApp = nil
 
-        let relaunched = launch(resetDrafts: false)
+        let relaunched = launch(resetDrafts: false, longAutosaveDelay: true)
         let restoredBoard = self.board(in: relaunched)
         restoredBoard.buttons["board.card.\(homepage)"].click()
         let restoredPane = editableCard(homepage, in: restoredBoard)
@@ -327,7 +342,7 @@ final class CardContextMenuAndInlineEditTests: XCTestCase {
     }
 
     func testNewCardSheetDoesNotSaveOrRevertTheBackgroundSharedDraft() throws {
-        let app = launch()
+        let app = launch(longAutosaveDelay: true)
         let board = board(in: app)
         board.buttons["board.card.\(homepage)"].click()
         let pane = editableCard(homepage, in: board)
@@ -370,11 +385,12 @@ final class CardContextMenuAndInlineEditTests: XCTestCase {
         attach(board, named: "New Card Save and Cancel preserve the background shared Card draft")
     }
 
-    private func launch(resetDrafts: Bool = true) -> XCUIApplication {
+    private func launch(resetDrafts: Bool = true, longAutosaveDelay: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["--demo", "--reset-demo-window-layout",
                                "-ApplePersistenceIgnoreState", "YES"]
         if resetDrafts { app.launchArguments.append("--reset-demo-drafts") }
+        if longAutosaveDelay { app.launchArguments.append("--demo-long-autosave-delay") }
         app.launch()
         runningApp = app
         showBoard(app)

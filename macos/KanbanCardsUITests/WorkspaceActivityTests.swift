@@ -93,10 +93,7 @@ final class WorkspaceActivityTests: XCTestCase {
         editor.assertCardTitle("Confirm illustration licenses")
         let changedTitle = "Release illustration usage"
         editor.replaceCardTitle(with: changedTitle)
-        let save = sheet.buttons["editor.save"]
-        XCTAssertTrue(save.isEnabled, app.debugDescription)
-        save.click()
-        let saved = sheet.staticTexts.matching(NSPredicate(format: "label == %@ OR value == %@", "Saved", "Saved")).firstMatch
+        let saved = sheet.staticTexts.matching(NSPredicate(format: "label == %@ OR value == %@", "Saved to workspace", "Saved to workspace")).firstMatch
         XCTAssertTrue(saved.waitForExistence(timeout: 5), sheet.debugDescription)
         let close = sheet.buttons["card.close.demo-card-licenses"]
         waitUntilEnabled(close)

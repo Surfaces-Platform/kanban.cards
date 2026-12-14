@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct SharedCardEditorView: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var editorID = UUID()
     @Environment(\.isEnabled) private var isEnabled
     @Bindable var session: SharedCardEditingSession
     var presentation: CardEditor.Presentation
@@ -80,7 +82,15 @@ struct SharedCardEditorView: View {
             },
             revert: { if commandsEnabled && session.canRevert { confirmingRevert = true } }))
         .onChange(of: interactionLocked, initial: true) { _, locked in onInteractionLockChanged?(locked) }
-        .onDisappear { onInteractionLockChanged?(false) }
+        .onDisappear {
+            session.compositionChanged(in: editorID, active: false)
+            session.flushAutosave()
+            onInteractionLockChanged?(false)
+        }
+        .task(id: scenePhase) {
+            if scenePhase == .active { await session.followVisibleCard() }
+            else { session.flushAutosave() }
+        }
         .task {
             if session.pending.confirmed != nil { await session.retryRefresh() }
             else if session.pending.requiresConflictReview == true { await session.reviewConflict() }
@@ -116,8 +126,9 @@ struct SharedCardEditorView: View {
     }
 
     @ViewBuilder private var draftStatus: some View {
-        if session.isDirty { Text("Unsaved changes").font(.caption).foregroundStyle(.secondary) }
-        else if let savedMessage = session.savedMessage { Text(savedMessage).font(.caption).foregroundStyle(.secondary) }
+        Text(session.syncStatus)
+            .font(.caption).foregroundStyle(.secondary)
+            .accessibilityIdentifier("card.sync-status")
     }
 
     private func revertButton(compact: Bool) -> some View {
@@ -144,12 +155,14 @@ struct SharedCardEditorView: View {
 
     private var editorForm: some View {
         Form {
-            if session.saving {
-                Section { ProgressView(session.pending.confirmed == nil ? "Saving Card…" : "Card saved. Finishing…") }
-            } else if session.pending.confirmed != nil {
-                Section { Text("Card saved. Finish recording the saved values before continuing.") }
-            } else if session.pending.submitted != nil {
-                Section { Text("The save result is uncertain. Retry the same save to confirm whether it reached the server.") }
+            if !session.savingDocument {
+                if session.saving {
+                    Section { ProgressView(session.pending.confirmed == nil ? "Saving Card…" : "Card saved. Finishing…") }
+                } else if session.pending.confirmed != nil {
+                    Section { Text("Card saved. Finish recording the saved values before continuing.") }
+                } else if session.pending.submitted != nil && !session.autosaveRequested {
+                    Section { Text("The save result is uncertain. Check the saved Card to reconcile your draft.") }
+                }
             }
             if let intent = session.pendingMove {
                 Section("Retained Move") {
@@ -161,7 +174,8 @@ struct SharedCardEditorView: View {
             }
             if session.recoveredDraft {
                 Section {
-                    Text("Recovered draft. Edits are shared across this Card's open views and stay on this Mac until you save or revert.")
+                    Text(session.autosaveRequested ? "Recovered draft. Your edits will sync when possible."
+                        : "Recovered draft. Choose Save to share this earlier draft, or continue editing to enable autosave.")
                         .accessibilityIdentifier("editor.draft-status")
                 }
             }
@@ -223,7 +237,8 @@ struct SharedCardEditorView: View {
             }
             NativeCardDocumentEditor(document: Binding(get: { session.pending.draft.canonicalSource }, set: session.editDocument),
                 sourceMode: session.sourceMode, isEditable: !session.editingDisabled && !cardEditingDisabled,
-                focusLine: session.focusLine)
+                focusLine: session.focusLine,
+                onCompositionChange: { session.compositionChanged(in: editorID, active: $0) })
                 .frame(minHeight: 280)
             if session.pending.requiresConflictReview == true {
                 Section("Review saved changes") {

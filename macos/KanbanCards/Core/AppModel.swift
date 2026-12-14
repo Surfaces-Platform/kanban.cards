@@ -512,6 +512,33 @@ final class AppModel {
         }
     }
 
+    /// Refresh just the open document. An unchanged read never redraws other windows.
+    func refreshCard(id: String, projectID: String, in workspace: Workspace) async throws {
+        try requireAccess(workspace)
+        guard !isDemo else { return }
+        let operation = sessionID
+        let session = api.sessionGeneration
+        let scope = projectKey(projectID, in: workspace)
+        let mutation = projectMutationGenerations[scope]
+        do {
+            let incoming = try await api.card(id: id, projectID: projectID, in: workspace)
+            try requireCurrent(operation, session: session, in: workspace)
+            try Task.checkCancellation()
+            guard let cached = loadedProjects[scope]?.cards.first(where: { $0.id == id }),
+                  incoming.card.version >= cached.version, incoming.card != cached else { return }
+            cacheConfirmedCard(incoming.card, projectRevision: incoming.projectRevision, projectID: projectID, in: workspace)
+        } catch {
+            if (error as? APIError)?.isUnauthorized == true { handleScopeFailure(error, operation: operation, in: workspace) }
+            else if mutation == projectMutationGenerations[scope], operation == sessionID,
+                    session == api.sessionGeneration, let status = (error as? APIError)?.statusCode,
+                    status == 403 || status == 404 {
+                // Distinguish loss of a Card from loss of its whole Project.
+                try await loadProject(id: projectID, in: workspace)
+            }
+            throw error
+        }
+    }
+
     func saveProject(_ draft: ProjectDraft, in workspace: Workspace, key: String, onConfirmed: (() -> Void)? = nil, onRefreshFailure: ((String) -> Void)? = nil) async throws -> Project {
         try requireAccess(workspace)
         let operation = sessionID
@@ -558,7 +585,7 @@ final class AppModel {
         }
     }
 
-    func saveCard(_ draft: CardDraft, projectID: String, in workspace: Workspace, key: String, onConfirmed: (() -> Void)? = nil, onSavedCard: ((Card) -> Void)? = nil, onRefreshFailure: ((String) -> Void)? = nil) async throws -> Card {
+    func saveCard(_ draft: CardDraft, projectID: String, in workspace: Workspace, key: String, refreshProject: Bool = true, onConfirmed: (() -> Void)? = nil, onSavedCard: ((Card) -> Void)? = nil, onRefreshFailure: ((String) -> Void)? = nil) async throws -> Card {
         try requireAccess(workspace)
         let operation = sessionID
         let session = api.sessionGeneration
@@ -620,7 +647,7 @@ final class AppModel {
             }
             onConfirmed?()
             onSavedCard?(saved)
-            if !isDemo { await refreshAfterConfirmedMutation(projectID: projectID, in: workspace, confirmation: "Card saved.", onFailure: onRefreshFailure) }
+            if !isDemo && refreshProject { await refreshAfterConfirmedMutation(projectID: projectID, in: workspace, confirmation: "Card saved.", onFailure: onRefreshFailure) }
             try requireCurrent(operation, session: session, in: workspace)
             return saved
         } catch {

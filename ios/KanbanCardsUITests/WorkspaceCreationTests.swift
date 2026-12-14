@@ -27,12 +27,12 @@ final class WorkspaceCreationTests: XCTestCase {
     }
 
     func testCreateSelectsEmptyWorkspaceAndPreservesExistingCardDraft() {
-        let app = launch()
+        let app = launch(extraArguments: ["--demo-retained-private-card"])
         app.staticTexts["iPhone app"].firstMatch.tap()
         app.staticTexts["Review the iPhone app"].firstMatch.tap()
-        DocumentEditorActions.replaceSource("# Retained draft across Workspaces", in: app)
-        app.buttons["Close"].tap()
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        DocumentEditorActions.assertTitle("Keep this unsaved draft", in: app)
+        DocumentEditorActions.goBack(to: "iPhone app", in: app)
+        DocumentEditorActions.goBack(to: "Demo Workspace", in: app)
 
         openWorkspaceForm(in: app, current: "Demo Workspace")
         replace(app.textFields["workspace.name"], with: "Pilot Workspace")
@@ -51,7 +51,8 @@ final class WorkspaceCreationTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["iPhone app"].firstMatch.waitForExistence(timeout: 5))
         app.staticTexts["iPhone app"].firstMatch.tap()
         app.staticTexts["Review the iPhone app"].firstMatch.tap()
-        DocumentEditorActions.assertTitle("Retained draft across Workspaces", in: app)
+        DocumentEditorActions.assertTitle("Keep this unsaved draft", in: app)
+        XCTAssertTrue(app.buttons["card.save"].isEnabled)
         attach(app, named: "Existing Card draft preserved after switching Workspaces")
     }
 

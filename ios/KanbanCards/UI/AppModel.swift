@@ -97,6 +97,13 @@ final class AppModel {
                         ownerID: "demo-owner", resourceKey: key)
                 }
             }
+            if ProcessInfo.processInfo.arguments.contains("--demo-retained-private-card"), let workspace = workspaces.first {
+                var draft = CardDraft(card: card)
+                draft.setDocument("# Keep this unsaved draft\n\nCheck the native Card workflow.")
+                let key = "card:\(project.id):\(card.id)"
+                try? drafts.saveScoped(PendingCardDraft(draft: draft, key: "private-card-draft", baseline: card),
+                    ownerID: "demo-owner", workspace: workspace, projectID: project.id, resourceKey: key, legacyResourceKey: key)
+            }
             if ProcessInfo.processInfo.arguments.contains("--demo-legacy-creation-drafts") {
                 var cardDraft = CardDraft(columnId: "next")
                 cardDraft.title = "Older Card idea"
@@ -445,6 +452,20 @@ final class AppModel {
         updateSummary(project, workspaceID: workspace.id)
     }
 
+    func loadCard(id: String, projectID: String, in workspace: Workspace) async throws -> Card {
+        if isDemo {
+            guard let card = loadedProjects[projectID]?.cards.first(where: { $0.id == id }) else { throw AppFailure.missingProject }
+            return card
+        }
+        let generation = api.sessionGeneration
+        let card = try await api.card(id: id, projectID: projectID, in: workspace)
+        guard signedIn, !signOutPending, generation == api.sessionGeneration,
+              workspaces.contains(where: { $0.id == workspace.id && $0.url == workspace.url }) else { throw CancellationError() }
+        if let cached = loadedProjects[projectID]?.cards.first(where: { $0.id == id }), cached.version >= card.version { return cached }
+        cacheConfirmedCard(card, projectID: projectID, workspaceID: workspace.id)
+        return card
+    }
+
     func saveProject(_ draft: ProjectDraft, in workspace: Workspace, key: String) async throws -> Project {
         if let id = draft.id { try requireWritableProject(id, in: workspace) }
         let project: Project
@@ -480,7 +501,7 @@ final class AppModel {
         return loadedProjects[project.id] ?? project
     }
 
-    func saveCard(_ proposed: CardDraft, projectID: String, in workspace: Workspace, key: String,
+    func saveCard(_ proposed: CardDraft, projectID: String, in workspace: Workspace, key: String, refreshProject: Bool = true,
                   onConfirmed: ((Card) -> Void)? = nil) async throws -> Card {
         #if DEBUG
         if isDemo, proposed.id == nil,
@@ -535,7 +556,7 @@ final class AppModel {
             cacheConfirmedCard(card, projectID: projectID, workspaceID: workspace.id)
             onConfirmed?(card)
             // Failure to refresh does not undo the confirmed save or require resubmission.
-            await refreshAfterConfirmedMutation(projectID: projectID, in: workspace, confirmation: "Card saved.")
+            if refreshProject { await refreshAfterConfirmedMutation(projectID: projectID, in: workspace, confirmation: "Card saved.") }
         }
         if isDemo { onConfirmed?(card) }
         return card

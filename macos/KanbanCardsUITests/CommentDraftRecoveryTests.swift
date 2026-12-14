@@ -28,7 +28,7 @@ final class CommentDraftRecoveryTests: XCTestCase {
 
         let app = XCUIApplication()
         app.launchArguments = ["--demo", "--reset-demo-drafts", "--reset-demo-window-layout",
-                               "--demo-comment-draft-write-failure", "-ApplePersistenceIgnoreState", "YES"]
+                               "--demo-comment-draft-write-failure", "--demo-long-autosave-delay", "-ApplePersistenceIgnoreState", "YES"]
         app.launchEnvironment["KANBAN_CARDS_DEMO_COMMENT_WRITE_FAILURE_FILE"] = failureMarker.path
         app.launch()
         runningApp = app

@@ -34,6 +34,77 @@ final class NativeAsyncRaceTests: XCTestCase {
         if FileManager.default.fileExists(atPath: draftDirectory.path) { try FileManager.default.removeItem(at: draftDirectory) }
     }
 
+    func testAutosavePreservesNewTypingWhileEarlierSnapshotIsInFlight() async throws {
+        let board = project(revision: 1, cardVersion: 1, title: "Original")
+        try RaceURLProtocol.state.enqueue(ProjectReply(project: board))
+        try await model.loadProject(id: board.id, in: workspace)
+        let original = board.cards[0]
+        let session = model.cardEditingSession(workspace: workspace, projectID: board.id, card: original)
+        session.load()
+        var first = original
+        first.document = "# Original\n\nFirst edit"
+        first.version = 2
+        var second = first
+        second.document = "# Original\n\nFirst edit, then more typing"
+        second.version = 3
+        try RaceURLProtocol.state.enqueue(CardReply(card: first, projectRevision: 2), held: "first-autosave")
+        try RaceURLProtocol.state.enqueue(CardReply(card: second, projectRevision: 3), held: "second-autosave")
+
+        session.setDocument(try XCTUnwrap(first.document))
+        try await waitForRequest("first-autosave")
+        XCTAssertEqual(session.pending.submitted?.document, first.document)
+        XCTAssertFalse(session.textLocked)
+        session.setDocument(try XCTUnwrap(second.document))
+        let resource = "card:\(board.id):\(original.id)"
+        let stored = try model.drafts.loadScoped(ownerID: model.ownerID, workspace: workspace, projectID: board.id,
+            resourceKey: resource, legacyResourceKey: resource, as: PendingCardDraft.self)
+        XCTAssertEqual(stored?.draft.document, second.document)
+        XCTAssertEqual(stored?.submitted?.document, first.document)
+        RaceURLProtocol.state.release("first-autosave")
+        try await waitForRequest("second-autosave")
+        XCTAssertEqual(session.latest.version, 2)
+        XCTAssertEqual(session.pending.submitted?.version, 2)
+        XCTAssertEqual(session.pending.draft.document, second.document)
+        RaceURLProtocol.state.release("second-autosave")
+        for _ in 0..<100 where session.latest.version < 3 { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(session.latest.version, 3)
+        XCTAssertFalse(session.dirty)
+        XCTAssertEqual(session.editingStatus, "Saved to workspace")
+    }
+
+    func testVisibleCardReceivesScopedReadWithoutSavingOrRefreshing() async throws {
+        let board = project(revision: 1, cardVersion: 1, title: "Original")
+        try RaceURLProtocol.state.enqueue(ProjectReply(project: board))
+        try await model.loadProject(id: board.id, in: workspace)
+        let original = board.cards[0]
+        let session = model.cardEditingSession(workspace: workspace, projectID: board.id, card: original)
+        session.load()
+        var remote = original
+        remote.document = "# Original\n\nWritten on the Mac"
+        remote.version = 2
+        try RaceURLProtocol.state.enqueue(CardReply(card: remote, projectRevision: 2), held: "remote-edit")
+        let observing = Task { await session.followChanges() }
+        defer { observing.cancel() }
+        try await waitForRequest("remote-edit")
+        let request = RaceURLProtocol.state.heldRequest("remote-edit")
+        XCTAssertEqual(request?.httpMethod, "GET")
+        XCTAssertEqual(request?.url?.path, "/api/projects/project-a/cards/card-a")
+        RaceURLProtocol.state.release("remote-edit")
+        for _ in 0..<100 where session.latest.version < 2 { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(session.pending.draft.document, remote.document)
+        XCTAssertFalse(session.dirty)
+        XCTAssertNil(session.pending.autosaveRequested)
+    }
+
+    private func waitForRequest(_ id: String) async throws {
+        for _ in 0..<300 {
+            if RaceURLProtocol.state.heldRequest(id) != nil { return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTFail("The request \(id) did not start.")
+        throw URLError(.timedOut)
+    }
+
     func testSlowProjectReadCannotReplaceConfirmedMutationAndNewerRefresh() async throws {
         let original = project(revision: 2, cardVersion: 1, title: "Original")
         try RaceURLProtocol.state.enqueue(ProjectReply(project: original))
@@ -276,6 +347,7 @@ private final class RaceStubState: @unchecked Sendable {
         waiters.forEach { $0.resume() }
         if reply.held == nil { protocolInstance.finish(reply) }
     }
+    func heldRequest(_ id: String) -> URLRequest? { lock.withLock { pending[id]?.0.request } }
     func waitForStart(_ id: String) async {
         await withCheckedContinuation { continuation in
             let started = lock.withLock {

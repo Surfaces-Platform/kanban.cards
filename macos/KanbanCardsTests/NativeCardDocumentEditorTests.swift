@@ -67,6 +67,51 @@ final class NativeCardDocumentEditorTests: XCTestCase {
         XCTAssertEqual(Array(document.utf8), Array((prefix + "Write each word here.").utf8))
     }
 
+    @Observable fileprivate final class SharedDraft {
+        var document = "# Check\n\nOne\n\nTwo\n\nThree"
+    }
+
+    private struct SharedEditor: View {
+        @Bindable var draft: SharedDraft
+        var body: some View { NativeCardDocumentEditor(document: $draft.document, sourceMode: false) }
+    }
+
+    func testIncomingChangesPreserveSelectedPassageAndUndoOnlyTheLocalEdit() async throws {
+        let draft = SharedDraft()
+        let host = NSHostingView(rootView: SharedEditor(draft: draft))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 350),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        let view = try XCTUnwrap(textView(in: host))
+        view.insertText("Second", replacementRange: (view.string as NSString).range(of: "Two"))
+        let undo = try XCTUnwrap(view.undoManager)
+        view.setSelectedRange((view.string as NSString).range(of: "Second"))
+        func receive(_ document: String, rendered: String) async throws {
+            draft.document = document
+            for _ in 0..<100 {
+                host.layoutSubtreeIfNeeded()
+                if view.string == rendered { return }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTFail("Expected incoming text to appear in the editor. Received \(view.string)")
+        }
+        try await receive("# Check\n\n📱 First\n\nSecond\n\nThird", rendered: "Check\n📱 First\nSecond\nThird")
+
+        XCTAssertEqual(view.selectedRange(), (view.string as NSString).range(of: "Second"))
+        XCTAssertTrue(undo.canUndo)
+        undo.undo()
+        XCTAssertEqual(draft.document, "# Check\n\n📱 First\n\nTwo\n\nThird")
+        undo.redo()
+        XCTAssertEqual(draft.document, "# Check\n\n📱 First\n\nSecond\n\nThird")
+
+        // Undoing an operation whose passage has since been replaced must leave
+        // the remote author's text intact.
+        try await receive("# Check\n\n📱 First\n\nRemote replacement\n\nThird", rendered: "Check\n📱 First\nRemote replacement\nThird")
+        undo.undo()
+        XCTAssertEqual(draft.document, "# Check\n\n📱 First\n\nRemote replacement\n\nThird")
+    }
+
     private func textView(in view: NSView) -> NSTextView? {
         if let text = view as? NSTextView { return text }
         for child in view.subviews {

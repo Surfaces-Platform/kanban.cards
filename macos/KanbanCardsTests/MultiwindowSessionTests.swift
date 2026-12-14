@@ -282,6 +282,104 @@ final class MultiwindowSessionTests: XCTestCase {
         XCTAssertNil(model.errorMessage)
     }
 
+    func testAutosaveKeepsTypingAcrossAcknowledgementAndUsesLatestVersion() async throws {
+        let stub = MultiwindowURLProtocol.state
+        let original = try await openDocument()
+        let session = model.cardEditingSession(workspace: workspace, projectID: original.id, card: original.cards[0])
+        let path = "/api/projects/project-a/cards/card-a"
+        var first = original.cards[0]
+        first.document = "# Test\n\nFirst edit"
+        first.version += 1
+        var second = first
+        second.document = "# Test\n\nFirst edit and more"
+        second.version += 1
+        try stub.enqueue(CardEnvelope(card: first, projectRevision: 2), path: path, method: "PATCH", held: "first")
+        try stub.enqueue(CardEnvelope(card: second, projectRevision: 3), path: path, method: "PATCH", held: "second")
+
+        session.editDocument("# Test\n\nFirst")
+        session.editDocument(try XCTUnwrap(first.document))
+        let durable = try XCTUnwrap(model.drafts.load(ownerID: model.ownerID,
+            resourceKey: session.resourceKey, as: SharedCardDraftRecord.self))
+        XCTAssertEqual(durable.pending.draft.document, first.document)
+        XCTAssertEqual(durable.autosaveRequested, true)
+        try await stub.waitForStart("first")
+        XCTAssertFalse(session.editingDisabled)
+        session.editDocument(try XCTUnwrap(second.document))
+        XCTAssertEqual(session.pending.submitted?.document, first.document)
+        XCTAssertEqual(session.pending.draft.document, second.document)
+        try stub.release("first")
+        try await stub.waitForStart("second")
+        let request = try XCTUnwrap(stub.lastRequest(path: path, method: "PATCH"))
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Kanban-Version"), "2")
+        XCTAssertEqual(try jsonBody(request)["document"] as? String, second.document)
+        try stub.release("second")
+        for _ in 0..<100 where session.saving { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(session.isDirty)
+        XCTAssertEqual(session.currentCard?.document, second.document)
+        XCTAssertEqual(stub.requestCount(path: path), 2)
+        XCTAssertEqual(stub.requestCount(path: "/api/projects/project-a"), 1)
+    }
+
+    func testCorrectedTextAutosavesAfterEarlierSubmissionIsRejected() async throws {
+        let stub = MultiwindowURLProtocol.state
+        let original = try await openDocument()
+        let session = model.cardEditingSession(workspace: workspace, projectID: original.id, card: original.cards[0])
+        let path = "/api/projects/project-a/cards/card-a"
+        var corrected = original.cards[0]
+        corrected.document = "# Valid\n\nCorrected"
+        corrected.version += 1
+        stub.enqueue(path: path, method: "PATCH", status: 422, json: #"{"error":"Missing title"}"#, held: "invalid")
+        try stub.enqueue(CardEnvelope(card: corrected, projectRevision: 2), path: path, method: "PATCH", held: "corrected")
+        session.editDocument("Malformed document")
+        try await stub.waitForStart("invalid")
+        session.editDocument(try XCTUnwrap(corrected.document))
+        try stub.release("invalid")
+        try await stub.waitForStart("corrected")
+        XCTAssertNil(session.errorMessage)
+        XCTAssertTrue(session.findings.isEmpty)
+        try stub.release("corrected")
+        for _ in 0..<100 where session.saving { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(session.isDirty)
+        XCTAssertEqual(session.currentCard?.document, corrected.document)
+    }
+
+    func testVisibleCardReceivesRemoteChangeWhileAlreadyActiveAndDefersForComposition() async throws {
+        let stub = MultiwindowURLProtocol.state
+        let original = try await openDocument()
+        let session = model.cardEditingSession(workspace: workspace, projectID: original.id, card: original.cards[0])
+        let path = "/api/projects/project-a/cards/card-a"
+        var remote = original.cards[0]
+        remote.document = "# Test\n\nFrom iPhone"
+        remote.version += 1
+        try stub.enqueue(CardEnvelope(card: original.cards[0], projectRevision: 1), path: path)
+        try stub.enqueue(CardEnvelope(card: remote, projectRevision: 2), path: path, held: "later-read")
+        let follow = Task { await session.followVisibleCard() }
+        defer { follow.cancel() }
+        try await stub.waitForStart("later-read")
+        let editor = UUID()
+        session.compositionChanged(in: editor, active: true)
+        try stub.release("later-read")
+        for _ in 0..<100 where session.currentCard?.version != remote.version { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(session.currentCard?.document, remote.document)
+        XCTAssertEqual(session.pending.draft.document, original.cards[0].document)
+        session.compositionChanged(in: editor, active: false)
+        XCTAssertEqual(session.pending.draft.document, remote.document)
+        XCTAssertEqual(stub.requestCount(path: "/api/projects/project-a"), 1)
+        XCTAssertNil(stub.lastRequest(path: path, method: "PATCH"))
+    }
+
+    private func openDocument() async throws -> Project {
+        let stub = MultiwindowURLProtocol.state
+        stub.enqueue(path: "/api/session", json: Self.sessionJSON)
+        stub.enqueue(path: "/api/workspaces", json: Self.workspacesJSON)
+        await model.restore()
+        var original = makeProject()
+        original.cards[0].document = "# Test\n\nOriginal"
+        try stub.enqueue(ProjectEnvelope(project: original), path: "/api/projects/project-a")
+        try await model.loadProject(id: original.id, in: workspace)
+        return original
+    }
+
     private func jsonBody(_ request: URLRequest) throws -> [String: Any] {
         let data: Data
         if let body = request.httpBody { data = body }
@@ -339,9 +437,9 @@ private final class MultiwindowStub: @unchecked Sendable {
         lock.withLock { replies[method + " " + path, default: []].append(reply) }
     }
 
-    func enqueue(path: String, method: String = "GET", json: String, held: String? = nil) {
+    func enqueue(path: String, method: String = "GET", status: Int = 200, json: String, held: String? = nil) {
         lock.withLock {
-            replies[method + " " + path, default: []].append(Reply(status: 200, data: Data(json.utf8), held: held))
+            replies[method + " " + path, default: []].append(Reply(status: status, data: Data(json.utf8), held: held))
         }
     }
 

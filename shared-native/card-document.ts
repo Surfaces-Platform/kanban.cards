@@ -7,9 +7,49 @@ import { CardDocumentError, documentFromLegacy, parseCardDocument, updateCardDoc
 import { validateCardAtColumn } from "../src/card-contracts";
 import { MarkdownBody } from "../src/client/document-editor";
 import { mergeDocument } from "../src/client/document-merge";
+import { diffChars } from "diff";
 import type { Card, Project } from "../src/types";
 
 export { documentFromLegacy as legacy, updateCardDocument as updating, mergeDocument as merge };
+
+// TextKit positions count UTF-16 code units. Keep selections and scroll anchors
+// attached to surviving text, including when an update changes several passages.
+export function mapTextPositions(before: string, after: string, positions: number[]) {
+  let parts = diffChars(before, after, { timeout: 25 });
+  if (!parts) {
+    let left = 0, oldEnd = before.length, newEnd = after.length;
+    while (left < oldEnd && left < newEnd && before[left] === after[left]) left++;
+    while (oldEnd > left && newEnd > left && before[oldEnd-1] === after[newEnd-1]) { oldEnd--; newEnd--; }
+    const anchors = [before.slice(0, left), before.slice(left, oldEnd), after.slice(left, newEnd), before.slice(oldEnd)];
+    parts = anchors.map((value, index) => ({ value, count: value.length, removed: index === 1, added: index === 2 }));
+  }
+  const edits: { start: number; end: number; inserted: number }[] = [];
+  let offset = 0;
+  for (let i = 0; i < parts.length;) {
+    const part = parts[i];
+    if (!part.removed && !part.added) { offset += part.value.length; i++; continue; }
+    const start = offset;
+    let inserted = 0;
+    while (i < parts.length && (parts[i].added || parts[i].removed)) {
+      if (parts[i].added) inserted += parts[i].value.length;
+      else offset += parts[i].value.length;
+      i++;
+    }
+    edits.push({ start, end: offset, inserted });
+  }
+  return positions.map((position, index) => {
+    let shift = 0;
+    // A caret or a selection's trailing edge stays before text appended at
+    // that boundary. A selection's leading edge follows the selected text.
+    const followInsertion = index === 2 || (index === 0 && positions[0] !== positions[1]);
+    for (const edit of edits) {
+      if (position < edit.start || (position === edit.start && !followInsertion)) break;
+      if (position < edit.end) return edit.start + shift;
+      shift += edit.inserted - (edit.end - edit.start);
+    }
+    return Math.max(0, Math.min(after.length, position + shift));
+  });
+}
 
 export function values(source: string) {
   const { title, body, team, nextActor, nextAction, priority, blocker } = parseCardDocument(source, { draft: true });
