@@ -138,7 +138,7 @@ final class ArchivedProjectWorkflowTests: XCTestCase {
         XCTAssertTrue(comments.isHittable)
         comments.tap()
         XCTAssertTrue(app.navigationBars["Comments"].waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertTrue(app.staticTexts[comment].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(DocumentEditorActions.comment(comment, in: app).waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertFalse(app.buttons["Add Comment"].exists)
         attach(app, named: "Saved Comments readable without a composer")
         DocumentEditorActions.dismissCardSheet("Comments", in: app)

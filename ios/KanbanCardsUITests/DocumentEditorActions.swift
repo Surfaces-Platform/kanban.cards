@@ -2,6 +2,11 @@ import XCTest
 
 @MainActor
 enum DocumentEditorActions {
+    static func comment(_ body: String, in app: XCUIApplication) -> XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label ENDSWITH %@",
+            "card.comment.", body)).firstMatch
+    }
+
     static func document(_ app: XCUIApplication) -> XCUIElement { app.textViews["card.document"] }
 
     static func dismissKeyboardIntroduction(in app: XCUIApplication) {

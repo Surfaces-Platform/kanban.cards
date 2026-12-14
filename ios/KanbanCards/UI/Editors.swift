@@ -285,11 +285,9 @@ struct CommentsView: View {
         List {
             let comments = model.loadedProjects[projectID]?.cards.first { $0.id == cardID }?.comments ?? []
             ForEach(comments) { comment in
-                Section {
-                    Text(verbatim: comment.body).textSelection(.enabled)
-                    LabeledContent("By", value: comment.author)
-                    if let date = ServerTimestamp.date(from: comment.createdAt) { Text(date, format: .dateTime) }
-                }
+                CardHistoryRow(author: comment.author, createdAt: comment.createdAt, message: comment.body)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("card.comment.\(comment.id)")
             }
             if comments.isEmpty { ContentUnavailableView("No Comments", systemImage: "text.bubble") }
         }

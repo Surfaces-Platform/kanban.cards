@@ -887,13 +887,18 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
       const card = findCard(project, cardId);
       assertVersion(card.version, expectedVersion, "Card");
       let changed = updateCardContent(card, project, body);
-      let moved = false;
+      let move: Activity["move"];
       if (hasOwn(body, "columnId")) {
         const columnId = requiredString(body.columnId, "Card columnId");
-        if (!project.columns.some((column) => column.id === columnId)) throw httpError(400, "Card columnId does not exist in this project.");
-        moved = columnId !== card.columnId;
-        card.columnId = columnId;
-        if (!hasOwn(body, "position") && moved) card.position = nextCardPosition(project, columnId, card.id);
+        const destination = project.columns.find((column) => column.id === columnId);
+        if (!destination) throw httpError(400, "Card columnId does not exist in this project.");
+        if (columnId !== card.columnId) {
+          // Stored cards always refer to an existing column. Capture its name before the move.
+          const source = project.columns.find((column) => column.id === card.columnId)!;
+          move = { fromColumnName: source.name, toColumnName: destination.name };
+          card.columnId = columnId;
+          if (!hasOwn(body, "position")) card.position = nextCardPosition(project, columnId, card.id);
+        }
         changed = true;
       }
       if (hasOwn(body, "position")) {
@@ -905,14 +910,20 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
         changed = true;
       }
       if (!changed) throw httpError(400, "No supported card changes were provided.");
-      if (moved || hasOwn(body, "document") || hasOwn(body, "contractId") || legacyContentKeys.some(key => hasOwn(body, key))) {
+      if (move || hasOwn(body, "document") || hasOwn(body, "contractId") || legacyContentKeys.some(key => hasOwn(body, key))) {
         validateCardAtColumn(project, card);
       }
       touchCard(card);
       touchProject(project);
-      let action = card.archivedAt ? "card.archived" : moved ? "card.moved" : "card.updated";
-      if (hasOwn(body, "blocked")) action = card.blocked ? "card.blocked" : "card.unblocked";
-      addActivity(project, actor, action, `${formatAction(action)} ${card.title}.`, card.id);
+      if (move) {
+        const summary = `Moved ${card.title} from ${move.fromColumnName} to ${move.toColumnName}.`;
+        addActivity(project, actor, "card.moved", summary, card.id, move);
+      }
+      if (!move || card.archivedAt) {
+        let action = card.archivedAt ? "card.archived" : "card.updated";
+        if (hasOwn(body, "blocked")) action = card.blocked ? "card.blocked" : "card.unblocked";
+        addActivity(project, actor, action, `${formatAction(action)} ${card.title}.`, card.id);
+      }
       return { card: publicCard(card), projectRevision: project.revision };
     });
     res.setHeader("ETag", quoteVersion(result.card.version));
@@ -1432,12 +1443,13 @@ function sendMutation(res: Response, outcome: MutationResult): void {
   res.status(outcome.statusCode).json(outcome.response);
 }
 
-function addActivity(project: Project, actor: ActivityActor, action: string, summary: string, cardId?: string): Activity {
+function addActivity(project: Project, actor: ActivityActor, action: string, summary: string, cardId?: string, move?: Activity["move"]): Activity {
   const activity: Activity = {
     id: makeId("activity"),
     action,
     actor: { ...actor },
     summary,
+    ...(move ? { move } : {}),
     projectId: project.id,
     ...(cardId ? { cardId } : {}),
     createdAt: new Date().toISOString()
@@ -1794,7 +1806,6 @@ function isLoopbackHost(host: string): boolean {
 }
 
 function formatAction(action: string): string {
-  if (action === "card.moved") return "Moved";
   if (action === "card.archived") return "Archived";
   if (action === "card.blocked") return "Blocked";
   if (action === "card.unblocked") return "Unblocked";

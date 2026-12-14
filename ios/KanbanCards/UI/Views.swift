@@ -418,19 +418,37 @@ struct ArchivedCardsView: View {
     }
 }
 
+/// A single native text row lets the byline wrap naturally at large text sizes.
+struct CardHistoryRow: View {
+    let author: String
+    let createdAt: String
+    let message: String
+
+    private var byline: Text {
+        let name = Text(verbatim: author).fontWeight(.semibold)
+        guard let date = ServerTimestamp.date(from: createdAt) else { return name }
+        let time = Text(date, format: .dateTime).foregroundStyle(.secondary)
+        return Text("\(name) · \(time)")
+    }
+
+    var body: some View {
+        Text("\(byline.font(.subheadline))\n\(Text(verbatim: message))")
+    }
+}
+
 struct ActivityView: View {
     @Environment(AppModel.self) private var model
     let projectID: String
     var cardID: String? = nil
     var body: some View {
         List {
-            let activity = (model.loadedProjects[projectID]?.activity ?? []).filter { cardID == nil || $0.cardId == cardID }.reversed()
+            let project = model.loadedProjects[projectID]
+            let cardTitle = project?.cards.first { $0.id == cardID }?.title
+            let activity = (project?.activity ?? []).filter { cardID == nil || $0.cardId == cardID }.reversed()
             ForEach(Array(activity)) { item in
-                Section {
-                    Text(item.summary)
-                    LabeledContent("By", value: item.actor.label)
-                    if let date = ServerTimestamp.date(from: item.createdAt) { Text(date, format: .dateTime) }
-                }
+                CardHistoryRow(author: item.actor.label, createdAt: item.createdAt,
+                    message: cardID == nil ? item.summary : item.cardSummary(currentTitle: cardTitle))
+                    .accessibilityIdentifier("activity.event.\(item.id)")
             }
             if activity.isEmpty { ContentUnavailableView("No Activity", systemImage: "clock") }
         }

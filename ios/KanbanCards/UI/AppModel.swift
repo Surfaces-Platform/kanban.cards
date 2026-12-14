@@ -585,7 +585,7 @@ final class AppModel {
             project.cards[index].comments.append(Comment(id: UUID().uuidString, body: body, author: "Demo owner", createdAt: ServerTimestamp.string()))
             project.cards[index].version += 1
             project.revision += 1
-            record("Commented on \(project.cards[index].title).", cardID: cardID, project: &project)
+            record("Demo owner commented on \(project.cards[index].title).", cardID: cardID, project: &project, action: "comment.created")
             loadedProjects[projectID] = project
         } else {
             let result = try await api.addComment(body: body, cardID: cardID, projectID: projectID, in: workspace, idempotencyKey: key)
@@ -611,7 +611,9 @@ final class AppModel {
         try requireWritableProject(projectID, in: workspace)
         if isDemo {
             guard var project = loadedProjects[projectID], let index = project.cards.firstIndex(where: { $0.id == card.id }),
-                  project.cards[index].version == card.version, project.columns.contains(where: { $0.id == columnID }) else { throw AppFailure.conflict }
+                  project.cards[index].version == card.version,
+                  let from = project.columns.first(where: { $0.id == project.cards[index].columnId }),
+                  let to = project.columns.first(where: { $0.id == columnID }) else { throw AppFailure.conflict }
             if let source = card.document {
                 try checkDocument(source, contract: card.contractId ?? "basic@1", column: columnID, project: project)
             }
@@ -619,7 +621,8 @@ final class AppModel {
             project.cards[index].position = (project.cards.filter { $0.columnId == columnID && $0.id != card.id }.map(\.position).max() ?? -1) + 1
             project.cards[index].version += 1
             project.revision += 1
-            record("Moved \(card.title).", cardID: card.id, project: &project)
+            record("Moved \(card.title) from \(from.name) to \(to.name).", cardID: card.id, project: &project,
+                   action: "card.moved", move: Activity.Move(fromColumnName: from.name, toColumnName: to.name))
             loadedProjects[projectID] = project
             updateSummary(project, workspaceID: workspace.id)
             return project.cards[index]
@@ -755,8 +758,11 @@ final class AppModel {
         projectLists[workspaceID] = summaries
     }
 
-    private func record(_ summary: String, cardID: String, project: inout Project) {
-        project.activity.append(Activity(id: UUID().uuidString, action: "card.updated", actor: ActivityActor(channel: "native", label: "Demo owner"), summary: summary, projectId: project.id, cardId: cardID, createdAt: ServerTimestamp.string()))
+    private func record(_ summary: String, cardID: String, project: inout Project,
+                        action: String = "card.updated", move: Activity.Move? = nil) {
+        project.activity.append(Activity(id: UUID().uuidString, action: action,
+            actor: ActivityActor(channel: "native", label: "Demo owner"), summary: summary,
+            projectId: project.id, cardId: cardID, createdAt: ServerTimestamp.string(), move: move))
         project.updatedAt = ServerTimestamp.string()
     }
 }

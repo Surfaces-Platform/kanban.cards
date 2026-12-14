@@ -653,6 +653,38 @@ test("filtered Card reads require the scoped read permission and cannot grant wr
   }
 });
 
+test("card move history preserves the column names at the time of the move", async () => {
+  await withServer(async ({ baseUrl, token, restart }) => {
+    const headers = { ...ownerHeaders(token, "Handoff"), "Content-Type": "application/json" };
+    const { project } = await fetchJson(`${baseUrl}/api/projects`, {
+      method: "POST", headers, body: JSON.stringify({ name: "Café project" })
+    });
+    const projectPath = `/api/projects/${project.id}`;
+    const { card } = await fetchJson(`${baseUrl}${projectPath}/cards`, {
+      method: "POST", headers, body: JSON.stringify({ title: "Saturday pickup" })
+    });
+    const [source, , destination] = project.columns;
+    const patchCard = (version: number, body: Record<string, unknown>) => fetchJson(`${baseUrl}${projectPath}/cards/${card.id}`, {
+      method: "PATCH", headers: { ...headers, "X-Kanban-Version": String(version) }, body: JSON.stringify(body)
+    });
+    const reordered = await patchCard(card.version, { columnId: source.id, position: 7 });
+    const moved = await patchCard(reordered.card.version, { columnId: destination.id });
+    await fetchJson(`${baseUrl}${projectPath}`, {
+      method: "PATCH", headers: { ...headers, "X-Kanban-Version": String(moved.projectRevision) },
+      body: JSON.stringify({ columns: [{ ...destination, name: "Shipped", position: 0 }] })
+    });
+
+    const restarted = await restart();
+    const { activity } = await fetchJson(`${restarted}${projectPath}/activity`, { headers });
+    const moves = activity.filter((item: { action: string }) => item.action === "card.moved");
+    assert.equal(moves.length, 1);
+    assert.equal(moves[0].summary, "Moved Saturday pickup from Next to Done.");
+    assert.deepEqual(moves[0].move, { fromColumnName: "Next", toColumnName: "Done" });
+    const { activity: workspace } = await fetchJson(`${restarted}/api/activity`, { headers });
+    assert.deepEqual(workspace.find((item: { id: string }) => item.id === moves[0].id).move, moves[0].move);
+  });
+});
+
 test("Workspace Activity pages retained history without mutating Project revisions or attribution", async () => {
   await withServer(async ({ baseUrl, token, dataPath }) => {
     const headers = { ...ownerHeaders(token, "Claude Research"), "Content-Type": "application/json" };
