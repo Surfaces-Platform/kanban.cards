@@ -252,7 +252,11 @@ final class ArchivedProjectTests: XCTestCase {
         XCTAssertEqual(requests.count, 1)
         XCTAssertTrue(requests.allSatisfy { $0.method == "GET" })
         XCTAssertEqual(session.latest.comments.count, 1)
-        XCTAssertEqual(session.pending.submitted?.title, "Retained source")
+        XCTAssertEqual(session.latest.version, newer.cards[0].version)
+        XCTAssertEqual(session.pending.draft, retained.draft)
+        XCTAssertEqual(session.pending.submitted, retained.submitted)
+        XCTAssertEqual(session.pending.submissionBase, retained.submissionBase)
+        XCTAssertEqual(session.baseline, retained.baseline)
         XCTAssertTrue(session.readOnly)
     }
 

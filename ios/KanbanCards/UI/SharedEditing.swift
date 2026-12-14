@@ -223,6 +223,11 @@ final class CardEditingSession {
     func receive(_ card: Card) {
         guard authorized, card.id == cardID, card.version >= latest.version else { return }
         unavailable = false
+        if projectReadOnly && pending.submitted != nil && !savingText {
+            // Browse the saved card while keeping the original write and its draft untouched.
+            latest = card
+            return
+        }
         if composingText || pending.submitted != nil {
             if card.version > (deferredCard?.version ?? latest.version) { deferredCard = card }
             return
