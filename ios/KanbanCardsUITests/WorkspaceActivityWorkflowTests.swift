@@ -52,8 +52,7 @@ final class WorkspaceActivityWorkflowTests: XCTestCase {
         reveal(activity, in: app)
         activity.tap()
         XCTAssertTrue(app.navigationBars["Activity"].waitForExistence(timeout: 5), app.debugDescription)
-        reveal(metadata("By", containing: "Codex Writer (demo)", in: app), in: app)
-        reveal(metadata("By", containing: "Claude Research (demo)", in: app), in: app)
+        assertAgentBylines(in: app)
         attach(app, named: "Project Activity preserves agent metadata")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         let card = app.staticTexts["Review the iPhone app"].firstMatch
@@ -64,8 +63,7 @@ final class WorkspaceActivityWorkflowTests: XCTestCase {
         XCTAssertTrue(cardActivity.waitForExistence(timeout: 5), app.debugDescription)
         cardActivity.tap()
         XCTAssertTrue(app.navigationBars["Activity"].waitForExistence(timeout: 5), app.debugDescription)
-        reveal(metadata("By", containing: "Codex Writer (demo)", in: app), in: app)
-        reveal(metadata("By", containing: "Claude Research (demo)", in: app), in: app)
+        assertAgentBylines(in: app)
         attach(app, named: "Card Activity preserves agent metadata")
         DocumentEditorActions.dismissCardSheet("Activity", in: app)
         DocumentEditorActions.assertTitle("Review the iPhone app", in: app)
@@ -108,6 +106,14 @@ final class WorkspaceActivityWorkflowTests: XCTestCase {
             else { app.swipeUp() }
         }
         XCTAssertTrue(element.exists && element.isHittable, app.debugDescription)
+    }
+
+    private func assertAgentBylines(in app: XCUIApplication) {
+        for (id, name) in [("demo-codex-activity", "Codex Writer (demo)"), ("demo-claude-activity", "Claude Research (demo)")] {
+            let row = app.staticTexts["activity.event.\(id)"]
+            reveal(row, in: app)
+            XCTAssertTrue(row.label.hasPrefix(name), row.label)
+        }
     }
 
     private func metadata(_ field: String, containing value: String, in app: XCUIApplication,

@@ -4,6 +4,19 @@ import XCTest
 
 @MainActor
 final class WorkspaceActivityTests: XCTestCase {
+    func testCardHistoryUsesRecordedMoveNamesAndRetainsLegacySummaries() throws {
+        let legacy = #"{"id":"event","action":"card.moved","actor":{"channel":"native","label":"Maya"},"summary":"Moved Saturday café pickup.","projectId":"project","cardId":"card","createdAt":"2026-12-10T12:00:00.000Z"}"#
+        var event = try JSONDecoder().decode(Activity.self, from: Data(legacy.utf8))
+        XCTAssertEqual(event.cardSummary(currentTitle: "Renamed card"), "Moved Saturday café pickup.")
+        event.move = Activity.Move(fromColumnName: "Ready to review", toColumnName: "Done")
+        XCTAssertEqual(event.cardSummary(currentTitle: "Renamed card"), "Moved from Ready to review to Done.")
+
+        event.action = "comment.created"
+        event.summary = "Maya commented on Saturday café pickup."
+        XCTAssertEqual(event.cardSummary(currentTitle: "Saturday café pickup"), "Commented.")
+        XCTAssertEqual(event.cardSummary(currentTitle: "Renamed card"), event.summary)
+    }
+
     func testFirstLoadFailureIsDifferentFromSuccessfulEmptyFeedAndCanRetry() async {
         let state = WorkspaceActivityState()
         await state.refresh(context: "owner/workspace") { _ in throw URLError(.timedOut) }

@@ -32,7 +32,9 @@ final class ArchivedProjectWorkflowTests: XCTestCase {
         reveal(app.buttons["Activity"].firstMatch, in: app)
         app.buttons["Activity"].firstMatch.tap()
         XCTAssertTrue(app.navigationBars["Activity"].waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertTrue(app.staticTexts["Archived sample activity."].waitForExistence(timeout: 5), app.debugDescription)
+        let event = app.staticTexts["activity.event.demo-archived-activity"]
+        XCTAssertTrue(event.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(event.label.hasSuffix("Archived sample activity."), event.label)
         attach(app, named: "Archived Project activity remains readable")
         goBack(in: app, to: "Archived sample")
 
@@ -138,7 +140,7 @@ final class ArchivedProjectWorkflowTests: XCTestCase {
         XCTAssertTrue(comments.isHittable)
         comments.tap()
         XCTAssertTrue(app.navigationBars["Comments"].waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertTrue(app.staticTexts[comment].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(DocumentEditorActions.comment(comment, in: app).waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertFalse(app.buttons["Add Comment"].exists)
         attach(app, named: "Saved Comments readable without a composer")
         DocumentEditorActions.dismissCardSheet("Comments", in: app)

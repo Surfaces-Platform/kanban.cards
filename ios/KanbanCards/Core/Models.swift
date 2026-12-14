@@ -62,6 +62,11 @@ struct ActivityActor: Codable, Hashable, Sendable {
 }
 
 struct Activity: Codable, Identifiable, Hashable, Sendable {
+    struct Move: Codable, Hashable, Sendable {
+        let fromColumnName: String
+        let toColumnName: String
+    }
+
     var id: String
     var action: String
     var actor: ActivityActor
@@ -72,7 +77,19 @@ struct Activity: Codable, Identifiable, Hashable, Sendable {
     var projectName: String? = nil
     var projectArchivedAt: String? = nil
     var cardTitle: String? = nil
+    var move: Move? = nil
     var scopedID: String { "\(projectId):\(id)" }
+
+    func cardSummary(currentTitle: String?) -> String {
+        if action == "card.moved", let move {
+            return String(localized: "Moved from \(move.fromColumnName) to \(move.toColumnName).")
+        }
+        if action == "comment.created", let currentTitle,
+           summary == "\(actor.label) commented on \(currentTitle)." {
+            return String(localized: "Commented.")
+        }
+        return summary
+    }
 }
 
 struct WorkspaceActivityPage: Codable, Hashable, Sendable {

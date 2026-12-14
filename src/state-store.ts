@@ -375,6 +375,7 @@ function normalizeActivity(value: unknown): Activity {
   if (channel !== "web" && channel !== "api" && channel !== "native") throw new Error("Activity actor channel must be web, api, or native.");
   const cardId = optionalString(activity.cardId);
   const agentConnectionId = optionalString(actor.agentConnectionId);
+  const move = activity.move === undefined ? undefined : requireRecord(activity.move, "Activity move");
   return {
     id: requiredString(activity.id, "Activity id"),
     action: requiredString(activity.action, "Activity action"),
@@ -384,6 +385,10 @@ function normalizeActivity(value: unknown): Activity {
       ...(agentConnectionId ? { agentConnectionId } : {})
     },
     summary: requiredString(activity.summary, "Activity summary"),
+    ...(move ? { move: {
+      fromColumnName: requiredString(move.fromColumnName, "Move source column name"),
+      toColumnName: requiredString(move.toColumnName, "Move destination column name")
+    } } : {}),
     projectId: requiredString(activity.projectId, "Activity projectId"),
     ...(cardId ? { cardId } : {}),
     createdAt: timestamp(activity.createdAt, "Activity createdAt")

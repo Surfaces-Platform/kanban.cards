@@ -148,7 +148,7 @@ final class NativeWorkflowTests: XCTestCase {
         comment.typeText(".")
         app.buttons["Post"].tap()
         XCTAssertTrue(app.navigationBars["Comments"].waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertTrue(app.staticTexts["Verified using standard Apple controls."].waitForExistence(timeout: 5))
+        XCTAssertTrue(DocumentEditorActions.comment("Verified using standard Apple controls.", in: app).waitForExistence(timeout: 5))
         attach(app, named: "native-card-comments")
         DocumentEditorActions.dismissCardSheet("Comments", in: app)
         assertCleanCardChrome(in: app)
@@ -163,7 +163,7 @@ final class NativeWorkflowTests: XCTestCase {
         DocumentEditorActions.assertTitle("Review the iPhone app", in: app)
 
         comments.tap()
-        XCTAssertTrue(app.staticTexts["Verified using standard Apple controls."].waitForExistence(timeout: 5))
+        XCTAssertTrue(DocumentEditorActions.comment("Verified using standard Apple controls.", in: app).waitForExistence(timeout: 5))
         DocumentEditorActions.dismissCardSheet("Comments", in: app)
         DocumentEditorActions.action("Archive Card", in: app)
         XCTAssertTrue(app.staticTexts["Archived. Restore before editing; local text is retained."].waitForExistence(timeout: 5))

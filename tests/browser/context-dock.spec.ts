@@ -373,7 +373,7 @@ test("desktop exposes an explicit Move chooser and a visible new-Card destinatio
   expect(patchBodies.at(-1)).toEqual({ columnId: "doing" });
 
   await cardAction(page, "Activity");
-  await expect(page.getByText(`Moved ${seed.cards.desktopDraft.title}.`, { exact: true })).toBeVisible();
+  await expect(page.getByText(`Moved ${seed.cards.desktopDraft.title} from Next to Doing.`, { exact: true })).toBeVisible();
   await showDocument(page);
   await page.getByRole("button", { name: "Close Card and return to Doing" }).click();
   await expect(cardButton(page, seed.cards.desktopDraft.title)).toBeFocused();

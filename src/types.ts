@@ -53,6 +53,7 @@ export interface Activity {
   action: string;
   actor: ActivityActor;
   summary: string;
+  move?: { fromColumnName: string; toColumnName: string };
   projectId: string;
   cardId?: string;
   createdAt: string;
