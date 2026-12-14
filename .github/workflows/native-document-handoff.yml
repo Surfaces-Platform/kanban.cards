@@ -103,7 +103,30 @@ jobs:
             -collect-test-diagnostics never CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
             -only-testing:KanbanCardsUITests/NativeWorkflowTests/testCreateProjectAndCard \
             -only-testing:KanbanCardsUITests/NativeWorkflowTests/testSI001SI005DirectEditingAutosaveAndSeparateMove \
+            -only-testing:KanbanCardsUITests/NativeWorkflowTests/testCommentAndArchiveRestorePreserveExistingWorkflow \
             -only-testing:KanbanCardsUITests/NativeWorkflowTests/testSI004LocalFailureExposesStandardCopyExportAndPreventsSilentClose test
+      - name: Export the iPhone document and sheets
+        run: |
+          xcrun xcresulttool export attachments --path .local/iphone-ui.xcresult \
+            --test-id 'NativeWorkflowTests/testCommentAndArchiveRestorePreserveExistingWorkflow()' \
+            --output-path "$RUNNER_TEMP/card-attachments"
+          python3 - <<'PYEXPORT'
+          import json, os, pathlib, shutil
+          source = pathlib.Path(os.environ["RUNNER_TEMP"]) / "card-attachments"
+          output = pathlib.Path(".local/card-screens")
+          output.mkdir(parents=True, exist_ok=True)
+          attachments = [a for test in json.loads((source / "manifest.json").read_text()) for a in test["attachments"]]
+          for name in ("native-card-document", "native-card-comments", "native-card-activity"):
+              image = next(a for a in attachments if a["suggestedHumanReadableName"].startswith(name + "_") and a["exportedFileName"].endswith(".png"))
+              shutil.copyfile(source / image["exportedFileName"], output / (name + ".png"))
+          PYEXPORT
+      - uses: actions/upload-artifact@v4
+        with:
+          name: iphone-card-screens
+          path: .local/card-screens/*.png
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

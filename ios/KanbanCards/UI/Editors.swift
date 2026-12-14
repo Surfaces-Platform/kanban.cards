@@ -266,17 +266,19 @@ struct CommentsView: View {
     let projectID: String
     let cardID: String
     let readOnly: Bool
+    let onDone: () -> Void
     @State private var composing = false
     private var commentsReadOnly: Bool {
         readOnly || model.loadedProjects[projectID]?.archivedAt != nil
             || model.loadedProjects[projectID]?.cards.first(where: { $0.id == cardID })?.archivedAt != nil
     }
 
-    init(workspace: Workspace, projectID: String, cardID: String, readOnly: Bool = false) {
+    init(workspace: Workspace, projectID: String, cardID: String, readOnly: Bool = false, onDone: @escaping () -> Void) {
         self.workspace = workspace
         self.projectID = projectID
         self.cardID = cardID
         self.readOnly = readOnly
+        self.onDone = onDone
     }
 
     var body: some View {
@@ -293,11 +295,16 @@ struct CommentsView: View {
         }
         .navigationTitle("Comments")
         .toolbar {
-            if !commentsReadOnly {
+            if !composing {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done", action: onDone).accessibilityIdentifier("card.sheet.done")
+                }
+            }
+            if !commentsReadOnly && !composing {
                 ToolbarItem(placement: .primaryAction) { Button("Add Comment", systemImage: "square.and.pencil") { composing = true } }
             }
         }
-        .sheet(isPresented: $composing) { CommentEditor(workspace: workspace, projectID: projectID, cardID: cardID) }
+        .navigationDestination(isPresented: $composing) { CommentEditor(workspace: workspace, projectID: projectID, cardID: cardID) }
     }
 }
 

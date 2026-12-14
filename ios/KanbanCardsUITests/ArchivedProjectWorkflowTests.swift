@@ -41,8 +41,7 @@ final class ArchivedProjectWorkflowTests: XCTestCase {
         card.tap()
         assertReadOnlyCard(in: app, title: "Read-only sample Card", comment: "Read-only sample Comment")
         attach(app, named: "Unarchived Card inherits archived Project protection")
-        app.buttons["Close"].tap()
-        XCTAssertTrue(app.navigationBars["Archived sample"].waitForExistence(timeout: 5), app.debugDescription)
+        DocumentEditorActions.goBack(to: "Archived sample", in: app)
         goBack(in: app, to: "Archived Projects")
         goBack(in: app, to: "Demo Workspace")
         assertOriginalProjectRemainsEditable(in: app)
@@ -61,8 +60,7 @@ final class ArchivedProjectWorkflowTests: XCTestCase {
         card.tap()
         assertReadOnlyCard(in: app, title: "Archived sample Card", comment: "Archived sample Comment")
         attach(app, named: "Archived Card cannot restore or post inside archived Project")
-        app.buttons["Close"].tap()
-        XCTAssertTrue(app.navigationBars["Archived Cards"].waitForExistence(timeout: 5), app.debugDescription)
+        DocumentEditorActions.goBack(to: "Archived Cards", in: app)
         XCTAssertTrue(app.staticTexts["Archived sample Card"].firstMatch.exists)
     }
 
@@ -117,37 +115,35 @@ final class ArchivedProjectWorkflowTests: XCTestCase {
         DocumentEditorActions.assertTitle(title, in: app)
         DocumentEditorActions.assertBody("Check the native Card workflow.", in: app)
         XCTAssertFalse(document.isEnabled)
-        let save = app.buttons["card.save"]
-        XCTAssertTrue(save.exists)
-        XCTAssertFalse(save.isEnabled)
+        XCTAssertFalse(app.buttons["card.save"].exists)
         let move = app.buttons["card.move"]
         XCTAssertTrue(move.exists)
         XCTAssertFalse(move.isEnabled)
 
-        let refresh = app.buttons["Refresh"]
-        reveal(refresh, in: app)
-        app.swipeUp()
+        XCTAssertFalse(app.buttons["Refresh"].exists)
+        app.navigationBars.buttons["card.more"].tap()
         for title in ["Archive Card", "Restore Card"] {
             XCTAssertFalse(app.buttons[title].exists, "Read-only archived Project Cards must not expose \(title).")
         }
-        let comments = app.buttons["Comments (1)"]
-        reveal(comments, in: app)
+        let activity = app.buttons["card.activity"]
+        XCTAssertTrue(activity.waitForExistence(timeout: 5), app.debugDescription)
+        activity.tap()
+        XCTAssertTrue(app.navigationBars["Activity"].waitForExistence(timeout: 5), app.debugDescription)
+        // This fixture has Project activity with no events for this Card.
+        XCTAssertTrue(app.staticTexts["No Activity"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(app.buttons["Add Comment"].exists)
+        DocumentEditorActions.dismissCardSheet("Activity", in: app)
+
+        let comments = app.navigationBars.buttons["card.comments"]
+        XCTAssertTrue(comments.isHittable)
         comments.tap()
         XCTAssertTrue(app.navigationBars["Comments"].waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.staticTexts[comment].waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertFalse(app.buttons["Add Comment"].exists)
         attach(app, named: "Saved Comments readable without a composer")
-        goBack(in: app, to: title)
-
-        let activity = app.buttons["Activity"].firstMatch
-        reveal(activity, in: app)
-        activity.tap()
-        XCTAssertTrue(app.navigationBars["Activity"].waitForExistence(timeout: 5), app.debugDescription)
-        // The fixture has Project activity, with no events scoped to either Card.
-        XCTAssertTrue(app.staticTexts["No Activity"].waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertFalse(app.buttons["Add Comment"].exists)
-        goBack(in: app, to: title)
-        XCTAssertFalse(app.buttons["card.save"].isEnabled)
+        DocumentEditorActions.dismissCardSheet("Comments", in: app)
+        DocumentEditorActions.assertTitle(title, in: app)
+        XCTAssertFalse(app.buttons["card.save"].exists)
     }
 
     private func assertOriginalProjectRemainsEditable(in app: XCUIApplication) {
@@ -163,7 +159,7 @@ final class ArchivedProjectWorkflowTests: XCTestCase {
         XCTAssertTrue(title.waitForExistence(timeout: 5), app.debugDescription)
         DocumentEditorActions.assertTitle("Review the iPhone app", in: app)
         XCTAssertTrue(title.isEnabled, "Archived navigation must not make the active Project read-only.")
-        app.buttons["Close"].tap()
+        DocumentEditorActions.goBack(to: "iPhone app", in: app)
     }
 
     private func nativeList(in app: XCUIApplication) -> XCUIElement {

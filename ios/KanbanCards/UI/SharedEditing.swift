@@ -22,6 +22,7 @@ final class CardEditingSession {
     private(set) var conflicts = Set<CardDraftField>()
     private(set) var busy = false
     private(set) var persistenceFailed = false
+    private(set) var hasUnprotectedText = false
     private(set) var loadFailed = false
     private var unreadRecordText: String?
     private(set) var unavailable = false
@@ -32,10 +33,12 @@ final class CardEditingSession {
     private var changing = false
     private(set) var savingText = false
     private var composingText = false
-    private var rejectedEdit = false
+    private(set) var rejectedEdit = false
+    private(set) var actionNeedsAttention = false
     private var deferredCard: Card?
     @ObservationIgnored private var autosaveTimer: Task<Void, Never>?
-    @ObservationIgnored private var retrySeconds = 0
+    private var retrySeconds = 0
+    var waitingToSync: Bool { retrySeconds > 0 && pending.autosaveRequested == true && !savingText }
 
 
     init(model: AppModel, workspace: Workspace, projectID: String, card: Card, readOnly: Bool = false) {
@@ -75,7 +78,7 @@ final class CardEditingSession {
         guard authorized, !textLocked, !pending.draft.canonicalSource.utf8.elementsEqual(source.utf8) else { return }
         pending.draft.setDocument(source)
         pending.autosaveRequested = true
-        findings = []; rejectedEdit = false; message = nil; retrySeconds = 0
+        findings = []; rejectedEdit = false; actionNeedsAttention = false; message = nil; retrySeconds = 0
         edited()
         scheduleAutosave()
     }
@@ -196,6 +199,7 @@ final class CardEditingSession {
     func edited() {
         guard loaded, !loadFailed, !changing, authorized else { return }
         guard !textLocked else { return }
+        hasUnprotectedText = true
         conflicts = Set(conflicts.filter { !pending.draft.matches(CardDraft(card: latest), field: $0) })
         persist()
     }
@@ -212,6 +216,7 @@ final class CardEditingSession {
             try model.drafts.saveScoped(pending, ownerID: ownerID, workspace: workspace,
                 projectID: projectID, resourceKey: resourceKey, legacyResourceKey: resourceKey)
             persistenceFailed = false
+            hasUnprotectedText = false
         } catch {
             persistenceFailed = true
             message = pending.confirmed == nil
@@ -260,6 +265,7 @@ final class CardEditingSession {
         if field == .document { pending.draft.savedDocumentChoice = nil }
         if field == .placement && !useSaved { return } // separate Move is the only alternative.
         conflicts.remove(field)
+        hasUnprotectedText = true
         persist()
         scheduleAutosave()
     }
@@ -287,7 +293,7 @@ final class CardEditingSession {
         if automatically {
             guard pending.autosaveRequested == true, pending.move == nil, !persistenceFailed, !rejectedEdit, conflicts.isEmpty else { return }
         }
-        rejectedEdit = false
+        rejectedEdit = false; actionNeedsAttention = false
         busy = true; savingText = true
         defer {
             busy = false; savingText = false
@@ -370,7 +376,7 @@ final class CardEditingSession {
         }
         guard authorized, !busy, !readOnly, !unresolvedOperation else { return }
         busy = true; defer { busy = false; scheduleAutosave() }
-        findings = []
+        findings = []; actionNeedsAttention = false
         do {
             receive(try await currentCard())
             guard !readOnly, let project = model.loadedProjects[projectID], project.columns.contains(where: { $0.id == columnID }) else { return }
@@ -406,6 +412,7 @@ final class CardEditingSession {
               !busy, !unresolvedOperation, pending.confirmed == nil else { return }
         busy = true; defer { busy = false; scheduleAutosave() }
         let generation = model.api.sessionGeneration
+        actionNeedsAttention = false
         do {
             let saved: Card?
             let confirmation: String
@@ -426,6 +433,7 @@ final class CardEditingSession {
             guard authorized, generation == model.api.sessionGeneration else { return }
             if model.isConflict(error) || (error as? APIError)?.isAmbiguousMutation == true {
                 do { receive(try await currentCard()) } catch { handle(error); return }
+                actionNeedsAttention = true
                 message = "The saved state was refreshed. Review it before choosing a state again."
             } else { handle(error) }
         }
@@ -498,6 +506,7 @@ final class CardEditingSession {
         guard !(error is CancellationError) else { return }
         if (error as? APIError)?.isUnauthorized == true { model.handle(error); return }
         guard authorized else { return }
+        actionNeedsAttention = true
         if [403, 404].contains((error as? APIError)?.statusCode ?? 0) { missing() }
         else { findings = (error as? APIError)?.findings ?? []; message = error.localizedDescription }
     }
@@ -582,16 +591,17 @@ final class CommentEditingSession {
             pending = PendingCommentDraft(); persistenceFailed = false
         } catch { persistenceFailed = true; message = error.localizedDescription }
     }
-    func post() async {
-        guard authorized, !loadFailed, !busy, !legacyNeedsScope else { return }
+    @discardableResult
+    func post() async -> Bool {
+        guard authorized, !loadFailed, !busy, !legacyNeedsScope else { return false }
         busy = true; defer { busy = false }
-        if pending.confirmed != nil { cleanup(); return }
+        if pending.confirmed != nil { cleanup(); return !persistenceFailed }
         guard let project = model.loadedProjects[projectID], project.archivedAt == nil,
-              let card = project.cards.first(where: { $0.id == cardID }), card.archivedAt == nil else { message = "This Card is unavailable for Comments. Local text is retained."; return }
-        guard !pending.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+              let card = project.cards.first(where: { $0.id == cardID }), card.archivedAt == nil else { message = "This Card is unavailable for Comments. Local text is retained."; return false }
+        guard !pending.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         let alreadySubmitted = pending.submitted != nil
         pending.submitted = pending.submitted ?? pending.body
-        persist(); guard !persistenceFailed else { if !alreadySubmitted { pending.submitted = nil; persist() }; return }
+        persist(); guard !persistenceFailed else { if !alreadySubmitted { pending.submitted = nil; persist() }; return false }
         let generation = model.api.sessionGeneration
         do {
             try await model.addComment(pending.submitted!, cardID: cardID, projectID: projectID, in: workspace, key: pending.key,
@@ -600,14 +610,16 @@ final class CommentEditingSession {
                     self.pending.confirmed = ConfirmedDraftReceipt(confirmedAt: ServerTimestamp.string())
                     self.persist()
                 })
-            guard authorized, generation == model.api.sessionGeneration else { return }
+            guard authorized, generation == model.api.sessionGeneration else { return false }
             message = "Comment posted."; persist(); cleanup()
+            return !persistenceFailed
         } catch {
-            if (error as? APIError)?.isUnauthorized == true { model.handle(error); return }
-            guard authorized else { return }
+            if (error as? APIError)?.isUnauthorized == true { model.handle(error); return false }
+            guard authorized else { return false }
             if let apiError = error as? APIError, let status = apiError.statusCode, status < 500, !apiError.isAmbiguousMutation { pending.submitted = nil }
             if (error as? APIError)?.isUnauthorized == true { model.handle(error) }
             message = error.localizedDescription; persist()
+            return false
         }
     }
     private func cleanup() {

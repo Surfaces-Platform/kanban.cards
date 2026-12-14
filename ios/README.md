@@ -28,7 +28,9 @@ Native creation uses the owner-session `POST /api/workspaces` contract. The back
 
 ## Document cards and team boards
 
-Type directly on an existing card. The app protects the draft on this iPhone, saves changes to the workspace after a pause, and checks for newer edits while the card is open. You can leave the keyboard up to see changes arrive. An older draft from before autosave stays local until you edit it or choose **Save**. Move, Block, Unblock, Archive and Restore use separate commands. If a move fails its contract, correct the indicated passage, let the edit save, and choose the destination again.
+Type directly on an existing card. The app protects the draft on this iPhone, saves changes to the workspace after a pause, and checks for newer edits while the card is open. You can leave the keyboard up to see changes arrive. A draft from before autosave stays local until you edit it or explicitly publish it. Move, Block, Unblock, Archive and Restore use separate commands. If a move fails its contract, correct the indicated passage, let the edit save, and choose the destination again.
+
+Use Back to return to the board. The speech-bubble button opens Comments in a sheet. Choose **Activity** in the card menu for its history. Both sheets open over the document and can be expanded or dismissed.
 
 From the Workspace’s Projects list, open **Team boards** and select the exact team from the Markdown header. Cards appear under their home projects and columns. Open a card there to use its usual editor and local draft. Going back refreshes the team board.
 

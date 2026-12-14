@@ -59,14 +59,16 @@ final class WorkspaceActivityWorkflowTests: XCTestCase {
         let card = app.staticTexts["Review the iPhone app"].firstMatch
         reveal(card, in: app, towardTop: true)
         card.tap()
-        let cardActivity = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "label == %@ OR identifier == %@", "Activity", "Activity")).firstMatch
-        reveal(cardActivity, in: app)
+        app.navigationBars.buttons["card.more"].tap()
+        let cardActivity = app.buttons["card.activity"]
+        XCTAssertTrue(cardActivity.waitForExistence(timeout: 5), app.debugDescription)
         cardActivity.tap()
         XCTAssertTrue(app.navigationBars["Activity"].waitForExistence(timeout: 5), app.debugDescription)
         reveal(metadata("By", containing: "Codex Writer (demo)", in: app), in: app)
         reveal(metadata("By", containing: "Claude Research (demo)", in: app), in: app)
         attach(app, named: "Card Activity preserves agent metadata")
+        DocumentEditorActions.dismissCardSheet("Activity", in: app)
+        DocumentEditorActions.assertTitle("Review the iPhone app", in: app)
     }
 
     func testTeamBoardOpensCanonicalCardAndReturnsToItsTeam() {
@@ -83,8 +85,7 @@ final class WorkspaceActivityWorkflowTests: XCTestCase {
         DocumentEditorActions.assertTitle("Review the iPhone app", in: app)
         let source = DocumentEditorActions.showSource(in: app)
         XCTAssertTrue((source.value as? String)?.contains("team: \"Release\"") == true)
-        app.navigationBars.buttons.element(boundBy: 0).tap()
-        XCTAssertTrue(app.navigationBars["Release"].waitForExistence(timeout: 5), app.debugDescription)
+        DocumentEditorActions.goBack(to: "Release", in: app)
         app.buttons["teams.refresh"].tap()
         XCTAssertTrue(tile.waitForExistence(timeout: 5), app.debugDescription)
         tile.tap()

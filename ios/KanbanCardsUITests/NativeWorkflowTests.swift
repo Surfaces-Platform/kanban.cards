@@ -12,12 +12,17 @@ final class NativeWorkflowTests: XCTestCase {
         openCard(app)
         let title = DocumentEditorActions.document(app)
         XCTAssertTrue(title.waitForExistence(timeout: 5), "Opening a Card must expose its editable fields directly.")
+        assertCleanCardChrome(in: app)
         DocumentEditorActions.replaceSource("# Verify the native workflow\n\nCheck the native Card workflow.", in: app)
         DocumentEditorActions.assertTitle("Verify the native workflow", in: app)
-        let state = app.staticTexts["card.editing-state"]
-        reveal(state, in: app, towardTop: true)
-        let saved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Saved to workspace"), object: state)
-        XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 6), .completed)
+        DocumentEditorActions.goBack(to: "iPhone app", in: app)
+        // Project rows come from the saved model, while a card alone can display a retained draft.
+        let savedRow = app.staticTexts["Verify the native workflow"].firstMatch
+        XCTAssertTrue(savedRow.waitForExistence(timeout: 6), app.debugDescription)
+        savedRow.tap()
+        DocumentEditorActions.assertTitle("Verify the native workflow", in: app)
+        DocumentEditorActions.assertBody("Check the native Card workflow.", in: app)
+        assertCleanCardChrome(in: app)
         let moveRow = app.buttons["card.move"].firstMatch
         reveal(moveRow, in: app)
         moveRow.tap()
@@ -27,7 +32,7 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertEqual(moveRow.label, "Move from Done")
         DocumentEditorActions.assertTitle("Verify the native workflow", in: app)
         attach(app, named: "SI-005 saved title and Done destination")
-        app.buttons["Close"].tap()
+        DocumentEditorActions.goBack(to: "iPhone app", in: app)
         XCTAssertTrue(app.staticTexts["Verify the native workflow"].firstMatch.waitForExistence(timeout: 5))
         app.staticTexts["Verify the native workflow"].firstMatch.tap()
         DocumentEditorActions.assertTitle("Verify the native workflow", in: app)
@@ -40,7 +45,8 @@ final class NativeWorkflowTests: XCTestCase {
         let app = launch(extra: ["--demo-retained-private-card"])
         openCard(app)
         DocumentEditorActions.assertTitle("Keep this unsaved draft", in: app)
-        app.buttons["Close"].tap()
+        XCTAssertTrue(app.buttons["card.save"].isEnabled, "Earlier private drafts need an explicit publish action.")
+        DocumentEditorActions.goBack(to: "iPhone app", in: app)
         XCTAssertTrue(app.staticTexts["Review the iPhone app"].firstMatch.waitForExistence(timeout: 5), "Closing must not commit proposed title.")
         app.terminate()
         app.launchArguments = ["--demo"]
@@ -55,13 +61,29 @@ final class NativeWorkflowTests: XCTestCase {
         let reverted = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             let title = DocumentEditorActions.document(app)
             return title.exists && (title.value as? String)?.components(separatedBy: "\n").first == "Review the iPhone app"
-                && app.staticTexts["card.editing-state"].label == "Saved to workspace"
+                && !app.buttons["card.save"].exists
         }, object: nil)
         let completed = XCTWaiter.wait(for: [reverted], timeout: 5)
         if completed != .completed { attach(app, named: "SI-003 Revert result did not arrive") }
         XCTAssertEqual(completed, .completed, app.debugDescription)
-        app.buttons["Close"].tap()
+        DocumentEditorActions.goBack(to: "iPhone app", in: app)
         XCTAssertTrue(app.staticTexts["Review the iPhone app"].firstMatch.waitForExistence(timeout: 5))
+    }
+
+    func testOlderPrivateDraftCanBePublishedFromItsRecoveryAction() throws {
+        let app = launch(extra: ["--demo-retained-private-card"])
+        openCard(app)
+        DocumentEditorActions.assertTitle("Keep this unsaved draft", in: app)
+        let publish = app.buttons["card.save"]
+        XCTAssertTrue(publish.waitForExistence(timeout: 5), app.debugDescription)
+        publish.tap()
+        XCTAssertTrue(publish.waitForNonExistence(timeout: 5), app.debugDescription)
+        DocumentEditorActions.goBack(to: "iPhone app", in: app)
+        let savedRow = app.staticTexts["Keep this unsaved draft"].firstMatch
+        XCTAssertTrue(savedRow.waitForExistence(timeout: 5), app.debugDescription)
+        savedRow.tap()
+        DocumentEditorActions.assertTitle("Keep this unsaved draft", in: app)
+        assertCleanCardChrome(in: app)
     }
 
     func testSI004LocalFailureExposesStandardCopyExportAndPreventsSilentClose() throws {
@@ -69,39 +91,74 @@ final class NativeWorkflowTests: XCTestCase {
         openCard(app)
         let title = DocumentEditorActions.document(app)
         XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertTrue(DocumentEditorActions.backButton(to: "iPhone app", in: app).isEnabled)
         DocumentEditorActions.replaceSource("# Only in this running app", in: app)
-        XCTAssertFalse(app.buttons["Close"].isEnabled)
+        let back = DocumentEditorActions.backButton(to: "iPhone app", in: app)
+        XCTAssertFalse(back.exists && back.isEnabled, "Prevent leaving the only surviving copy of this edit.")
+        XCTAssertFalse(app.buttons["Close"].exists)
         title.tap()
         DocumentEditorActions.dismissKeyboard(app.buttons["card.dismiss-keyboard"].firstMatch, in: app)
-        // Recovery controls precede the fields. The old generic reveal helper
-        // scrolled past them toward the end of the Form when they were hidden.
+        // Recovery actions appear above the document while these edits are only in memory.
         reveal(app.buttons["Copy draft"], in: app, towardTop: true)
         XCTAssertTrue(app.buttons["Retry local protection"].exists)
         XCTAssertTrue(app.buttons["Copy draft"].isEnabled)
         XCTAssertTrue(app.buttons["Export draft"].isEnabled)
         app.buttons["Copy draft"].tap()
+        let leave = app.buttons["Leave card…"]
+        XCTAssertTrue(leave.waitForExistence(timeout: 5), app.debugDescription)
+        leave.tap()
+        let keep = app.buttons["Keep editing"]
+        XCTAssertTrue(keep.waitForExistence(timeout: 5), app.debugDescription)
+        keep.tap()
+        DocumentEditorActions.assertTitle("Only in this running app", in: app)
         attach(app, named: "SI-004 failed persistence with standard recovery controls")
     }
 
     func testCommentAndArchiveRestorePreserveExistingWorkflow() throws {
         let app = launch()
         openCard(app)
+        DocumentEditorActions.assertTitle("Review the iPhone app", in: app)
+        assertCleanCardChrome(in: app)
+        let document = DocumentEditorActions.document(app)
+        let pageWidth = app.frame.width
+        XCTAssertGreaterThanOrEqual(document.frame.width, pageWidth - 40,
+            "Use the page width with a readable text inset.")
+        attach(app, named: "native-card-document")
         DocumentEditorActions.action("Block", in: app)
         let blocked = app.descendants(matching: .any).matching(identifier: "card.blocked").firstMatch
         XCTAssertTrue(blocked.waitForExistence(timeout: 5))
         DocumentEditorActions.action("Unblock", in: app)
         XCTAssertTrue(blocked.waitForNonExistence(timeout: 5))
-        reveal(app.buttons["Comments (0)"], in: app)
-        app.buttons["Comments (0)"].tap()
+        let comments = app.navigationBars.buttons["card.comments"]
+        XCTAssertTrue(comments.isHittable)
+        comments.tap()
+        XCTAssertTrue(app.navigationBars["Comments"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["No Comments"].exists)
         app.buttons["Add Comment"].tap()
         let comment = app.textViews["comment-body"]
         XCTAssertTrue(comment.waitForExistence(timeout: 5))
-        comment.tap(); comment.typeText("Verified using standard Apple controls.")
+        comment.tap()
+        comment.typeText("Verified using standard Apple controls")
+        comment.typeText(".")
         app.buttons["Post"].tap()
-        XCTAssertTrue(app.staticTexts["Comment posted."].waitForExistence(timeout: 5))
-        app.buttons["Close"].tap()
+        XCTAssertTrue(app.navigationBars["Comments"].waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.staticTexts["Verified using standard Apple controls."].waitForExistence(timeout: 5))
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        attach(app, named: "native-card-comments")
+        DocumentEditorActions.dismissCardSheet("Comments", in: app)
+        assertCleanCardChrome(in: app)
+
+        app.navigationBars.buttons["card.more"].tap()
+        let activity = app.buttons["card.activity"]
+        XCTAssertTrue(activity.waitForExistence(timeout: 5), app.debugDescription)
+        activity.tap()
+        XCTAssertTrue(app.navigationBars["Activity"].waitForExistence(timeout: 5), app.debugDescription)
+        attach(app, named: "native-card-activity")
+        DocumentEditorActions.dismissCardSheet("Activity", in: app)
+        DocumentEditorActions.assertTitle("Review the iPhone app", in: app)
+
+        comments.tap()
+        XCTAssertTrue(app.staticTexts["Verified using standard Apple controls."].waitForExistence(timeout: 5))
+        DocumentEditorActions.dismissCardSheet("Comments", in: app)
         DocumentEditorActions.action("Archive Card", in: app)
         XCTAssertTrue(app.staticTexts["Archived. Restore before editing; local text is retained."].waitForExistence(timeout: 5))
         DocumentEditorActions.action("Restore Card", in: app)
@@ -157,6 +214,19 @@ final class NativeWorkflowTests: XCTestCase {
         assertUnreadCreationDraft(in: app, field: "card.document")
         attach(app, named: "Unread Card creation draft retained after Cancel and relaunch")
         app.buttons["creation.cancel"].tap()
+    }
+
+    private func assertCleanCardChrome(in app: XCUIApplication,
+                                       file: StaticString = #filePath, line: UInt = #line) {
+        let bar = app.navigationBars
+        XCTAssertTrue(DocumentEditorActions.backButton(to: "iPhone app", in: app).exists, file: file, line: line)
+        XCTAssertTrue(bar.buttons["card.comments"].isHittable, file: file, line: line)
+        XCTAssertTrue(bar.buttons["card.more"].isHittable, file: file, line: line)
+        for id in ["Close", "card.save", "Refresh", "card.activity"] {
+            XCTAssertFalse(app.buttons[id].exists, "Unexpected card action: \(id)", file: file, line: line)
+        }
+        XCTAssertFalse(app.staticTexts["card.editing-state"].exists, file: file, line: line)
+        XCTAssertFalse(app.staticTexts["Saved to workspace"].exists, file: file, line: line)
     }
 
     private func assertUnreadCreationDraft(in app: XCUIApplication, field: String) {

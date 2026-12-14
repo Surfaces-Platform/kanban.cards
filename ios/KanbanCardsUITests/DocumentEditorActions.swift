@@ -22,14 +22,39 @@ enum DocumentEditorActions {
     static func action(_ title: String, in app: XCUIApplication) {
         let action = app.buttons[title].firstMatch
         if !action.exists || !action.isHittable {
-            let more = app.navigationBars.buttons.matching(
-                NSPredicate(format: "identifier == %@ OR label IN %@", "OverflowBarButtonItem", ["More", "More Actions"])
-            ).firstMatch
+            // Existing cards have a named menu. Creation sheets use the system overflow.
+            let more = app.navigationBars.buttons.matching(NSPredicate(
+                format: "identifier IN %@ OR label IN %@", ["card.more", "OverflowBarButtonItem"], ["More", "More Actions"]
+            )).firstMatch
             XCTAssertTrue(more.waitForExistence(timeout: 5), app.debugDescription)
             more.tap()
         }
         XCTAssertTrue(action.waitForExistence(timeout: 5), app.debugDescription)
         action.tap()
+    }
+
+    static func backButton(to destination: String, in app: XCUIApplication) -> XCUIElement {
+        app.navigationBars.buttons.matching(NSPredicate(
+            format: "identifier == %@ OR label == %@ OR label == %@", "BackButton", "Back", destination
+        )).firstMatch
+    }
+
+    static func goBack(to destination: String, in app: XCUIApplication,
+                       file: StaticString = #filePath, line: UInt = #line) {
+        let back = backButton(to: destination, in: app)
+        XCTAssertTrue(back.waitForExistence(timeout: 5), app.debugDescription, file: file, line: line)
+        back.tap()
+        XCTAssertTrue(app.navigationBars[destination].waitForExistence(timeout: 5), app.debugDescription, file: file, line: line)
+    }
+
+    static func dismissCardSheet(_ title: String, in app: XCUIApplication,
+                                 file: StaticString = #filePath, line: UInt = #line) {
+        let bar = app.navigationBars[title]
+        let done = bar.buttons["card.sheet.done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 5), app.debugDescription, file: file, line: line)
+        done.tap()
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 5), app.debugDescription, file: file, line: line)
+        XCTAssertTrue(document(app).waitForExistence(timeout: 5), app.debugDescription, file: file, line: line)
     }
 
     static func showSource(in app: XCUIApplication) -> XCUIElement {

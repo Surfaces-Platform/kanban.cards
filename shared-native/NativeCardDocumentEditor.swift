@@ -11,6 +11,7 @@ private typealias DocumentColor = UIColor
 
 extension EnvironmentValues {
     @Entry var nativeCardDocumentHeight: CGFloat? = nil
+    @Entry var nativeCardDocumentFillsPage = false
 }
 #endif
 
@@ -24,6 +25,7 @@ struct NativeCardDocumentEditor: View {
     @Environment(\.isEnabled) private var enabled
     #if os(iOS)
     @Environment(\.nativeCardDocumentHeight) private var documentHeight
+    @Environment(\.nativeCardDocumentFillsPage) private var fillsPage
     #endif
 
     init(document: Binding<String>, sourceMode: Bool, isEditable: Bool = true, focusLine: Int? = nil,
@@ -36,13 +38,20 @@ struct NativeCardDocumentEditor: View {
     }
 
     var body: some View {
+        #if os(iOS)
+        let editor = DocumentTextSurface(document: $document, sourceMode: sourceMode,
+            editable: enabled && isEditable, focusLine: focusLine, onCompositionChange: onCompositionChange)
+        if fillsPage {
+            editor
+        } else {
+            editor
+                .frame(height: documentHeight ?? 180)
+        }
+        #else
         DocumentTextSurface(document: $document, sourceMode: sourceMode,
                             editable: enabled && isEditable, focusLine: focusLine, onCompositionChange: onCompositionChange)
-            #if os(iOS)
-            .frame(height: documentHeight ?? 180)
-            #else
             .frame(minHeight: 180)
-            #endif
+        #endif
     }
 }
 
