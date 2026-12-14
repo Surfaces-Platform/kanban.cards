@@ -107,10 +107,16 @@ final class NativeWorkflowTests: XCTestCase {
         let leave = app.buttons["Leave card…"]
         XCTAssertTrue(leave.waitForExistence(timeout: 5), app.debugDescription)
         leave.tap()
+        let discard = app.buttons.matching(NSPredicate(format: "label == %@", "Leave card")).firstMatch
+        XCTAssertTrue(discard.waitForExistence(timeout: 5), app.debugDescription)
+        // iOS presents the system cancel action as an outside-tap region in a popover.
         let keep = app.buttons["Keep editing"]
-        XCTAssertTrue(keep.waitForExistence(timeout: 5), app.debugDescription)
-        keep.tap()
+        let cancel = keep.exists ? keep : app.otherElements["PopoverDismissRegion"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5), app.debugDescription)
+        cancel.tap()
+        XCTAssertTrue(discard.waitForNonExistence(timeout: 5), app.debugDescription)
         DocumentEditorActions.assertTitle("Only in this running app", in: app)
+        XCTAssertTrue(app.buttons["Copy draft"].exists, "The unprotected draft must still be recoverable.")
         attach(app, named: "SI-004 failed persistence with standard recovery controls")
     }
 

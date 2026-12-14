@@ -183,17 +183,28 @@ struct DirectCardForm: View {
         } else if session.unavailable {
             Text("Unavailable. Your local text is retained.").padding(.horizontal)
         } else if privateDraft {
-            LabeledContent("Draft on this iPhone") {
-                Button("Publish draft") { Task { await session.save() } }
-                    .accessibilityIdentifier("card.save")
-            }.padding(.horizontal)
+            recoveryButton("Publish draft from this iPhone", identifier: "card.save") {
+                Task { await session.save() }
+            }
         } else if session.waitingToSync {
-            LabeledContent("Saved on this iPhone · waiting to sync") {
-                Button("Retry") { session.flushAutosave() }
-            }.padding(.horizontal)
+            recoveryButton("Saved on this iPhone · Try syncing again", identifier: "card.retry-sync") {
+                session.flushAutosave()
+            }
         } else if (session.rejectedEdit || session.actionNeedsAttention), let message = session.message {
             Text(message).textSelection(.enabled).padding(.horizontal)
         }
+    }
+
+    private func recoveryButton(_ title: LocalizedStringKey, identifier: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.body)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, 14)
+                .padding(.horizontal)
+                .contentShape(.rect)
+        }
+        .accessibilityIdentifier(identifier)
     }
 
     @ViewBuilder private var recoveryControls: some View {
